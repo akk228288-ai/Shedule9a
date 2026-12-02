@@ -73,6 +73,12 @@ jobs:
                       </intent-filter>
                       <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info_large" />
                   </receiver>
+                  <receiver android:name=".SquareWidget" android:exported="true" android:label="@string/w_square">
+                      <intent-filter>
+                          <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                      </intent-filter>
+                      <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info_square" />
+                  </receiver>
               </application>
           </manifest>
           FILE_END
@@ -99,6 +105,7 @@ jobs:
           class SmallWidget : BaseWidget()
           class MediumWidget : BaseWidget()
           class LargeWidget : BaseWidget()
+          class SquareWidget : BaseWidget()
 
           abstract class BaseWidget : AppWidgetProvider() {
 
@@ -118,7 +125,7 @@ jobs:
                   }
               }
 
-              private class Cfg(val cls: Class<*>, val layout: Int, val rows: Int, val windowed: Boolean, val hasDate: Boolean)
+              private class Cfg(val cls: Class<*>, val layout: Int, val rows: Int, val windowed: Boolean, val hasDate: Boolean, val fade: Boolean = false)
 
               companion object {
                   private const val ACTION_REFRESH = "com.example.schedule9a.REFRESH"
@@ -128,6 +135,7 @@ jobs:
                       Cfg(SmallWidget::class.java, R.layout.widget_small, 1, true, false),
                       Cfg(MediumWidget::class.java, R.layout.widget_medium, 3, true, true),
                       Cfg(LargeWidget::class.java, R.layout.widget_large, 7, false, true),
+                      Cfg(SquareWidget::class.java, R.layout.widget_square, 7, false, false, true),
                   )
 
                   private val rows = intArrayOf(R.id.row1, R.id.row2, R.id.row3, R.id.row4, R.id.row5, R.id.row6, R.id.row7)
@@ -166,11 +174,12 @@ jobs:
                       }
 
                       // С какого урока начинать список: у маленьких виджетов — с текущего или ближайшего
-                      val start = if (!c.windowed) 0 else when {
+                      val ref = when {
                           st.current >= 0 -> st.current
                           !isWeekday -> 0
-                          else -> (0 until list.size).firstOrNull { Schedule.bells[it].first > st.nowSec } ?: -1
+                          else -> (0 until list.size).firstOrNull { Schedule.bells[it].first > st.nowSec } ?: list.size
                       }
+                      val start = if (!c.windowed) 0 else if (ref >= list.size) -1 else ref
                       for (i in 0 until c.rows) {
                           if (start < 0) {
                               if (i == 0) {
@@ -188,15 +197,22 @@ jobs:
                           if (k >= list.size) { rv.setViewVisibility(rows[i], View.GONE); continue }
                           rv.setViewVisibility(rows[i], View.VISIBLE)
                           rv.setTextViewText(times[i], hm(Schedule.bells[k].first))
-                          rv.setTextViewText(subjects[i], list[k])
+                          rv.setTextViewText(subjects[i], if (c.fade) Schedule.short(list[k]) else list[k])
                           val on = k == st.current
                           val past = !c.windowed && isWeekday &&
                               (if (st.current != -1) k < st.current else Schedule.bells[k].second <= st.nowSec)
                           rv.setInt(rows[i], "setBackgroundResource", if (on) R.drawable.row_on else 0)
-                          rv.setTextColor(
-                              subjects[i],
-                              if (on) 0xFF34D399.toInt() else if (past) 0x66FFFFFF else 0xFFFFFFFF.toInt(),
-                          )
+                          if (c.fade) {
+                              // Прошедшие уроки гаснут, будущие постепенно тускнеют
+                              val a = if (k < ref) 0x55 else (0xFF - 0x1E * (k - ref)).coerceAtLeast(0x66)
+                              rv.setTextColor(subjects[i], if (on) 0xFF34D399.toInt() else (a shl 24) or 0xFFFFFF)
+                              rv.setTextColor(times[i], (a shl 24) or 0x9A9AA0)
+                          } else {
+                              rv.setTextColor(
+                                  subjects[i],
+                                  if (on) 0xFF34D399.toInt() else if (past) 0x66FFFFFF else 0xFFFFFFFF.toInt(),
+                              )
+                          }
                       }
 
                       rv.setTextViewText(R.id.label, st.label)
@@ -312,6 +328,16 @@ jobs:
                   val nextChange: LocalDateTime,
                   val nowSec: Int,
               )
+
+              /** Короткие названия для маленького виджета. */
+              fun short(name: String): String = when (name) {
+                  "Английский язык" -> "Английский"
+                  "Русский язык" -> "Русский"
+                  "Труд (технология)" -> "Технология"
+                  "Разговор о важном" -> "Разговор"
+                  "Обществознание" -> "Обществозн."
+                  else -> name
+              }
 
               fun state(now: LocalDateTime): State {
                   val dow = now.dayOfWeek.value // 1..7
@@ -525,6 +551,79 @@ jobs:
                   </LinearLayout>
           </LinearLayout>
           FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/layout/widget_square.xml')"
+          cat > 'app/src/main/res/layout/widget_square.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent" android:layout_height="match_parent"
+              android:orientation="vertical" android:padding="6dp"
+              android:background="@drawable/widget_bg">
+              <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                  android:orientation="horizontal" android:gravity="center_vertical" android:layout_marginBottom="2dp"
+                  android:paddingHorizontal="3dp">
+                  <Chronometer android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                      android:textColor="#34D399" android:textSize="17sp" android:textStyle="bold" />
+                  <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                      android:textColor="#34D399" android:textSize="17sp" android:textStyle="bold" android:visibility="gone" />
+                  <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+                      android:orientation="vertical" android:paddingStart="4dp">
+                      <TextView android:id="@+id/label" android:layout_width="match_parent" android:layout_height="wrap_content"
+                          android:gravity="end" android:singleLine="true" android:textColor="#CCCCD0" android:textSize="9sp" />
+                      <TextView android:id="@+id/caption" android:layout_width="match_parent" android:layout_height="wrap_content"
+                          android:gravity="end" android:singleLine="true" android:textColor="#9A9AA0" android:textSize="9sp" />
+                  </LinearLayout>
+              </LinearLayout>
+                  <LinearLayout android:id="@+id/row1" android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:orientation="horizontal" android:paddingHorizontal="3dp" android:paddingVertical="0dp">
+                      <TextView android:id="@+id/t1" android:layout_width="28dp" android:layout_height="wrap_content"
+                          android:textColor="#9A9AA0" android:textSize="9sp" />
+                      <TextView android:id="@+id/s1" android:layout_width="match_parent" android:layout_height="wrap_content"
+                          android:textColor="#FFFFFF" android:textSize="10sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row2" android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:orientation="horizontal" android:paddingHorizontal="3dp" android:paddingVertical="0dp">
+                      <TextView android:id="@+id/t2" android:layout_width="28dp" android:layout_height="wrap_content"
+                          android:textColor="#9A9AA0" android:textSize="9sp" />
+                      <TextView android:id="@+id/s2" android:layout_width="match_parent" android:layout_height="wrap_content"
+                          android:textColor="#FFFFFF" android:textSize="10sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row3" android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:orientation="horizontal" android:paddingHorizontal="3dp" android:paddingVertical="0dp">
+                      <TextView android:id="@+id/t3" android:layout_width="28dp" android:layout_height="wrap_content"
+                          android:textColor="#9A9AA0" android:textSize="9sp" />
+                      <TextView android:id="@+id/s3" android:layout_width="match_parent" android:layout_height="wrap_content"
+                          android:textColor="#FFFFFF" android:textSize="10sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row4" android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:orientation="horizontal" android:paddingHorizontal="3dp" android:paddingVertical="0dp">
+                      <TextView android:id="@+id/t4" android:layout_width="28dp" android:layout_height="wrap_content"
+                          android:textColor="#9A9AA0" android:textSize="9sp" />
+                      <TextView android:id="@+id/s4" android:layout_width="match_parent" android:layout_height="wrap_content"
+                          android:textColor="#FFFFFF" android:textSize="10sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row5" android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:orientation="horizontal" android:paddingHorizontal="3dp" android:paddingVertical="0dp">
+                      <TextView android:id="@+id/t5" android:layout_width="28dp" android:layout_height="wrap_content"
+                          android:textColor="#9A9AA0" android:textSize="9sp" />
+                      <TextView android:id="@+id/s5" android:layout_width="match_parent" android:layout_height="wrap_content"
+                          android:textColor="#FFFFFF" android:textSize="10sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row6" android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:orientation="horizontal" android:paddingHorizontal="3dp" android:paddingVertical="0dp">
+                      <TextView android:id="@+id/t6" android:layout_width="28dp" android:layout_height="wrap_content"
+                          android:textColor="#9A9AA0" android:textSize="9sp" />
+                      <TextView android:id="@+id/s6" android:layout_width="match_parent" android:layout_height="wrap_content"
+                          android:textColor="#FFFFFF" android:textSize="10sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row7" android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:orientation="horizontal" android:paddingHorizontal="3dp" android:paddingVertical="0dp">
+                      <TextView android:id="@+id/t7" android:layout_width="28dp" android:layout_height="wrap_content"
+                          android:textColor="#9A9AA0" android:textSize="9sp" />
+                      <TextView android:id="@+id/s7" android:layout_width="match_parent" android:layout_height="wrap_content"
+                          android:textColor="#FFFFFF" android:textSize="10sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+          </LinearLayout>
+          FILE_END
           mkdir -p "$(dirname 'app/src/main/res/layout/widget_tiny.xml')"
           cat > 'app/src/main/res/layout/widget_tiny.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
@@ -550,6 +649,7 @@ jobs:
               <string name="w_small">Расписание: урок</string>
               <string name="w_medium">Расписание: 3 урока</string>
               <string name="w_large">Расписание: весь день</string>
+              <string name="w_square">Расписание: 2×2</string>
           </resources>
           FILE_END
           mkdir -p "$(dirname 'app/src/main/res/xml/widget_info_large.xml')"
@@ -595,6 +695,21 @@ jobs:
               android:resizeMode="horizontal|vertical"
               android:updatePeriodMillis="1800000"
               android:initialLayout="@layout/widget_small"
+              android:widgetCategory="home_screen" />
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/xml/widget_info_square.xml')"
+          cat > 'app/src/main/res/xml/widget_info_square.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:minWidth="110dp"
+              android:minHeight="110dp"
+              android:targetCellWidth="2"
+              android:targetCellHeight="2"
+              android:minResizeWidth="110dp"
+              android:minResizeHeight="110dp"
+              android:resizeMode="horizontal|vertical"
+              android:updatePeriodMillis="1800000"
+              android:initialLayout="@layout/widget_square"
               android:widgetCategory="home_screen" />
           FILE_END
           mkdir -p "$(dirname 'app/src/main/res/xml/widget_info_tiny.xml')"
