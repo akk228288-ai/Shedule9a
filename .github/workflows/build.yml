@@ -94,7 +94,6 @@ jobs:
           import android.content.Context
           import android.content.Intent
           import android.os.Build
-          import android.os.SystemClock
           import android.view.View
           import android.widget.RemoteViews
           import java.time.LocalDateTime
@@ -158,7 +157,19 @@ jobs:
                       val now = LocalDateTime.now()
                       val st = Schedule.state(now)
                       for ((cfg, ids) in targets) mgr.updateAppWidget(ids, build(ctx, cfg, now, st))
-                      scheduleNext(ctx, st.nextChange)
+                      // Пока идёт отсчёт, обновляемся каждую минуту; иначе — на ближайшем звонке
+                      var next = st.nextChange
+                      if (st.remainingMs != null) {
+                          val minute = now.plusMinutes(1).withSecond(0).withNano(0)
+                          if (minute.isBefore(next)) next = minute
+                      }
+                      scheduleNext(ctx, next)
+                  }
+
+                  /** Остаток без секунд: «0:23» во время урока, «15 мин» на перемене. */
+                  private fun remainingText(st: Schedule.State): String {
+                      val min = (((st.remainingMs ?: 0L) + 59_999L) / 60_000L).toInt()
+                      return if (st.label == "Перемена") "$min мин" else "%d:%02d".format(min / 60, min % 60)
                   }
 
                   private fun build(ctx: Context, c: Cfg, now: LocalDateTime, st: Schedule.State): RemoteViews {
@@ -220,8 +231,7 @@ jobs:
                       if (st.remainingMs != null) {
                           rv.setViewVisibility(R.id.timer, View.VISIBLE)
                           rv.setViewVisibility(R.id.idle, View.GONE)
-                          rv.setChronometerCountDown(R.id.timer, true)
-                          rv.setChronometer(R.id.timer, SystemClock.elapsedRealtime() + st.remainingMs, null, true)
+                          rv.setTextViewText(R.id.timer, remainingText(st))
                       } else {
                           rv.setViewVisibility(R.id.timer, View.GONE)
                           rv.setViewVisibility(R.id.idle, View.VISIBLE)
@@ -453,7 +463,7 @@ jobs:
                       android:orientation="vertical" android:gravity="center_vertical" android:paddingStart="6dp">
                       <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
                           android:textColor="#9A9AA0" android:textSize="11sp" />
-                      <Chronometer android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                      <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
                           android:textColor="#34D399" android:textSize="26sp" android:textStyle="bold" />
                       <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
                           android:textColor="#34D399" android:textSize="26sp" android:textStyle="bold" android:visibility="gone" />
@@ -511,7 +521,7 @@ jobs:
                       android:orientation="vertical" android:gravity="center_vertical" android:paddingStart="6dp">
                       <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
                           android:textColor="#9A9AA0" android:textSize="11sp" />
-                      <Chronometer android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                      <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
                           android:textColor="#34D399" android:textSize="24sp" android:textStyle="bold" />
                       <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
                           android:textColor="#34D399" android:textSize="24sp" android:textStyle="bold" android:visibility="gone" />
@@ -542,7 +552,7 @@ jobs:
               </LinearLayout>
                   <LinearLayout android:layout_width="wrap_content" android:layout_height="match_parent"
                       android:orientation="vertical" android:gravity="center_vertical|end" android:paddingStart="6dp">
-                      <Chronometer android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                      <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
                           android:textColor="#34D399" android:textSize="20sp" android:textStyle="bold" />
                       <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
                           android:textColor="#34D399" android:textSize="20sp" android:textStyle="bold" android:visibility="gone" />
@@ -556,72 +566,75 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
               android:layout_width="match_parent" android:layout_height="match_parent"
-              android:orientation="vertical" android:padding="6dp"
+              android:orientation="vertical" android:padding="8dp"
               android:background="@drawable/widget_bg">
               <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                   android:orientation="horizontal" android:gravity="center_vertical" android:layout_marginBottom="2dp"
                   android:paddingHorizontal="3dp">
-                  <Chronometer android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                      android:textColor="#34D399" android:textSize="17sp" android:textStyle="bold" />
+                  <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                      android:textColor="#34D399" android:textSize="22sp" android:textStyle="bold" />
                   <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                      android:textColor="#34D399" android:textSize="17sp" android:textStyle="bold" android:visibility="gone" />
+                      android:textColor="#34D399" android:textSize="22sp" android:textStyle="bold" android:visibility="gone" />
                   <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
                       android:orientation="vertical" android:paddingStart="4dp">
                       <TextView android:id="@+id/label" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:gravity="end" android:singleLine="true" android:textColor="#CCCCD0" android:textSize="9sp" />
+                          android:gravity="end" android:singleLine="true" android:textColor="#CCCCD0" android:textSize="11sp" />
                       <TextView android:id="@+id/caption" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:gravity="end" android:singleLine="true" android:textColor="#9A9AA0" android:textSize="9sp" />
+                          android:gravity="end" android:singleLine="true" android:textColor="#9A9AA0" android:textSize="11sp" />
                   </LinearLayout>
               </LinearLayout>
-                  <LinearLayout android:id="@+id/row1" android:layout_width="match_parent" android:layout_height="wrap_content"
-                      android:orientation="horizontal" android:paddingHorizontal="3dp" android:paddingVertical="0dp">
-                      <TextView android:id="@+id/t1" android:layout_width="28dp" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="9sp" />
+              <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+                  android:orientation="vertical">
+                  <LinearLayout android:id="@+id/row1" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+                      android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp">
+                      <TextView android:id="@+id/t1" android:layout_width="38dp" android:layout_height="wrap_content"
+                          android:textColor="#9A9AA0" android:textSize="12sp" />
                       <TextView android:id="@+id/s1" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="10sp" android:singleLine="true" android:ellipsize="end" />
+                          android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
                   </LinearLayout>
-                  <LinearLayout android:id="@+id/row2" android:layout_width="match_parent" android:layout_height="wrap_content"
-                      android:orientation="horizontal" android:paddingHorizontal="3dp" android:paddingVertical="0dp">
-                      <TextView android:id="@+id/t2" android:layout_width="28dp" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="9sp" />
+                  <LinearLayout android:id="@+id/row2" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+                      android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp">
+                      <TextView android:id="@+id/t2" android:layout_width="38dp" android:layout_height="wrap_content"
+                          android:textColor="#9A9AA0" android:textSize="12sp" />
                       <TextView android:id="@+id/s2" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="10sp" android:singleLine="true" android:ellipsize="end" />
+                          android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
                   </LinearLayout>
-                  <LinearLayout android:id="@+id/row3" android:layout_width="match_parent" android:layout_height="wrap_content"
-                      android:orientation="horizontal" android:paddingHorizontal="3dp" android:paddingVertical="0dp">
-                      <TextView android:id="@+id/t3" android:layout_width="28dp" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="9sp" />
+                  <LinearLayout android:id="@+id/row3" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+                      android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp">
+                      <TextView android:id="@+id/t3" android:layout_width="38dp" android:layout_height="wrap_content"
+                          android:textColor="#9A9AA0" android:textSize="12sp" />
                       <TextView android:id="@+id/s3" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="10sp" android:singleLine="true" android:ellipsize="end" />
+                          android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
                   </LinearLayout>
-                  <LinearLayout android:id="@+id/row4" android:layout_width="match_parent" android:layout_height="wrap_content"
-                      android:orientation="horizontal" android:paddingHorizontal="3dp" android:paddingVertical="0dp">
-                      <TextView android:id="@+id/t4" android:layout_width="28dp" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="9sp" />
+                  <LinearLayout android:id="@+id/row4" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+                      android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp">
+                      <TextView android:id="@+id/t4" android:layout_width="38dp" android:layout_height="wrap_content"
+                          android:textColor="#9A9AA0" android:textSize="12sp" />
                       <TextView android:id="@+id/s4" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="10sp" android:singleLine="true" android:ellipsize="end" />
+                          android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
                   </LinearLayout>
-                  <LinearLayout android:id="@+id/row5" android:layout_width="match_parent" android:layout_height="wrap_content"
-                      android:orientation="horizontal" android:paddingHorizontal="3dp" android:paddingVertical="0dp">
-                      <TextView android:id="@+id/t5" android:layout_width="28dp" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="9sp" />
+                  <LinearLayout android:id="@+id/row5" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+                      android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp">
+                      <TextView android:id="@+id/t5" android:layout_width="38dp" android:layout_height="wrap_content"
+                          android:textColor="#9A9AA0" android:textSize="12sp" />
                       <TextView android:id="@+id/s5" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="10sp" android:singleLine="true" android:ellipsize="end" />
+                          android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
                   </LinearLayout>
-                  <LinearLayout android:id="@+id/row6" android:layout_width="match_parent" android:layout_height="wrap_content"
-                      android:orientation="horizontal" android:paddingHorizontal="3dp" android:paddingVertical="0dp">
-                      <TextView android:id="@+id/t6" android:layout_width="28dp" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="9sp" />
+                  <LinearLayout android:id="@+id/row6" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+                      android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp">
+                      <TextView android:id="@+id/t6" android:layout_width="38dp" android:layout_height="wrap_content"
+                          android:textColor="#9A9AA0" android:textSize="12sp" />
                       <TextView android:id="@+id/s6" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="10sp" android:singleLine="true" android:ellipsize="end" />
+                          android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
                   </LinearLayout>
-                  <LinearLayout android:id="@+id/row7" android:layout_width="match_parent" android:layout_height="wrap_content"
-                      android:orientation="horizontal" android:paddingHorizontal="3dp" android:paddingVertical="0dp">
-                      <TextView android:id="@+id/t7" android:layout_width="28dp" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="9sp" />
+                  <LinearLayout android:id="@+id/row7" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+                      android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp">
+                      <TextView android:id="@+id/t7" android:layout_width="38dp" android:layout_height="wrap_content"
+                          android:textColor="#9A9AA0" android:textSize="12sp" />
                       <TextView android:id="@+id/s7" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="10sp" android:singleLine="true" android:ellipsize="end" />
+                          android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
                   </LinearLayout>
+              </LinearLayout>
           </LinearLayout>
           FILE_END
           mkdir -p "$(dirname 'app/src/main/res/layout/widget_tiny.xml')"
@@ -633,7 +646,7 @@ jobs:
               android:background="@drawable/widget_bg">
               <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
                   android:textColor="#9A9AA0" android:textSize="11sp" android:singleLine="true" />
-              <Chronometer android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
+              <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
                   android:textColor="#34D399" android:textSize="24sp" android:textStyle="bold" />
               <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
                   android:textColor="#34D399" android:textSize="24sp" android:textStyle="bold" android:visibility="gone" />
