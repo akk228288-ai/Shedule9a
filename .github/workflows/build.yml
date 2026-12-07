@@ -39,8 +39,10 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
               <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-              <application android:label="@string/app_name" android:allowBackup="true">
-                  <activity android:name=".MainActivity" android:exported="true">
+              <application android:label="@string/app_name" android:allowBackup="true"
+                  android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
@@ -256,93 +258,133 @@ jobs:
           cat > 'app/src/main/java/com/example/schedule9a/MainActivity.kt' <<'FILE_END'
           package com.example.schedule9a
 
+          import android.animation.ValueAnimator
           import android.annotation.SuppressLint
           import android.app.Activity
           import android.content.Intent
+          import android.content.res.Configuration
           import android.graphics.Color
           import android.net.Uri
           import android.os.Build
           import android.os.Bundle
           import android.provider.Settings
+          import android.view.View
+          import android.view.WindowInsetsController
           import android.webkit.JavascriptInterface
+          import android.webkit.WebSettings
           import android.webkit.WebView
-          import java.time.LocalDate
 
           class MainActivity : Activity() {
 
-              private fun hm(sec: Int) = "%02d:%02d".format(sec / 3600, sec % 3600 / 60)
-              private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;")
+              private lateinit var web: WebView
+              private val prefs by lazy { getSharedPreferences("ui", MODE_PRIVATE) }
+              private val themeKeys = listOf("bordo", "rose", "sand", "slate")
+              private val modes = listOf("auto", "light", "dark")
+              private var chromeColor = Color.parseColor("#FBF1F1")
+              private var firstChrome = true
 
               inner class Bridge {
                   @JavascriptInterface
                   fun requestExact() {
                       runOnUiThread {
                           if (Build.VERSION.SDK_INT >= 31)
-                              startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
+                              startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + packageName)))
                       }
+                  }
+
+                  @JavascriptInterface
+                  fun save(p: String, m: String) {
+                      if (p in themeKeys && m in modes) prefs.edit().putString("p", p).putString("m", m).apply()
+                  }
+
+                  @JavascriptInterface
+                  fun chrome(bg: String, dark: Boolean) {
+                      val c = try { Color.parseColor(bg) } catch (e: Exception) { return }
+                      prefs.edit().putInt("bg", c).putBoolean("dark", dark).apply()
+                      runOnUiThread { animateChrome(c, dark) }
                   }
               }
 
-              private fun buildHtml(): String {
-                  val today = (LocalDate.now().dayOfWeek.value - 1).coerceAtMost(4)
-                  val sb = StringBuilder()
-                  sb.append("""<!DOCTYPE html><html><head><meta charset="utf-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1">
-          <style>
-          html,body{margin:0;height:100%;background:#FBF1F1;color:#7F0000;font-family:sans-serif}
-          #bar{position:fixed;top:0;left:0;right:0;z-index:2;display:flex;align-items:center;justify-content:space-between;
-            padding:14px 16px;background:#FBF1F1;border-bottom:1px solid #E8CFCF}
-          #bar b{font-size:17px}
-          #bar button{border:1px solid #7F0000;background:none;color:#7F0000;border-radius:14px;padding:6px 12px;font-size:12px}
-          #pager{display:flex;height:100%;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scrollbar-width:none}
-          #pager::-webkit-scrollbar{display:none}
-          .day{flex:0 0 100%;box-sizing:border-box;height:100%;overflow-y:auto;scroll-snap-align:start;scroll-snap-stop:always;
-            padding:68px 20px 70px}
-          h1{margin:8px 0 4px;font-size:28px}
-          .tag{display:inline-block;font-size:12px;color:#FBF1F1;background:#7F0000;border-radius:10px;padding:2px 10px;vertical-align:middle;margin-left:8px}
-          .hint{font-size:12px;color:#A31515;opacity:.7;margin-bottom:12px}
-          .row{display:flex;gap:14px;padding:12px 4px;border-bottom:1px solid #E8CFCF;color:#A31515;font-size:17px}
-          .row i{font-style:normal;width:48px;color:#7F0000;opacity:.7}
-          .row span{flex:1}
-          #dots{position:fixed;bottom:18px;left:0;right:0;display:flex;justify-content:center;gap:10px;z-index:2}
-          .dot{width:9px;height:9px;border-radius:50%;background:#7F0000;opacity:.25}
-          .dot.on{opacity:1}
-          </style></head><body>
-          <div id="bar"><b>Расписание 9А</b><button onclick="Android.requestExact()">⏰ Точные будильники</button></div>
-          <div id="pager">
-          """)
-                  for (day in Schedule.lessons.indices) {
-                      sb.append("<section class=\"day\"><h1>").append(esc(Schedule.dayNames[day]))
-                      if (day == today) sb.append("<span class=\"tag\">сегодня</span>")
-                      sb.append("</h1><div class=\"hint\">листайте влево → следующий день</div>")
-                      Schedule.lessons[day].forEachIndexed { i, name ->
-                          sb.append("<div class=\"row\"><i>").append(hm(Schedule.bells[i].first))
-                              .append("</i><span>").append(i + 1).append(". ").append(esc(name)).append("</span></div>")
-                      }
-                      sb.append("</section>\n")
-                  }
-                  sb.append("</div><div id=\"dots\">")
-                  for (day in Schedule.lessons.indices) sb.append("<div class=\"dot\"></div>")
-                  sb.append("</div><script>var T=").append(today).append(";")
-                  sb.append("""
-          var p=document.getElementById('pager'),dots=document.querySelectorAll('.dot');
-          function upd(){var i=Math.round(p.scrollLeft/p.clientWidth);dots.forEach(function(d,k){d.classList.toggle('on',k==i)});}
-          p.addEventListener('scroll',upd);
-          window.onload=function(){p.scrollLeft=T*p.clientWidth;upd();};
-          </script></body></html>""")
+              private fun js(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+              private fun dataJson(): String {
+                  val p = (prefs.getString("p", "bordo") ?: "bordo").let { if (it in themeKeys) it else "bordo" }
+                  val m = (prefs.getString("m", "auto") ?: "auto").let { if (it in modes) it else "auto" }
+                  val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+                  val sb = StringBuilder("{")
+                  sb.append("\"days\":[").append(Schedule.dayNames.joinToString(",") { js(it) }).append("],")
+                  sb.append("\"lessons\":[")
+                      .append(Schedule.lessons.joinToString(",") { day -> day.joinToString(",", "[", "]") { js(it) } })
+                      .append("],")
+                  sb.append("\"bells\":[")
+                      .append(Schedule.bells.joinToString(",") { "[" + it.first + "," + it.second + "]" })
+                      .append("],")
+                  sb.append("\"p\":").append(js(p)).append(",")
+                  sb.append("\"m\":").append(js(m)).append(",")
+                  sb.append("\"sys\":").append(night).append("}")
                   return sb.toString()
+              }
+
+              @Suppress("DEPRECATION")
+              private fun setIconsDark(dark: Boolean) {
+                  if (Build.VERSION.SDK_INT >= 30) {
+                      val f = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                      window.insetsController?.setSystemBarsAppearance(if (dark) 0 else f, f)
+                  } else {
+                      val m = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                      val cur = window.decorView.systemUiVisibility
+                      window.decorView.systemUiVisibility = if (dark) cur and m.inv() else cur or m
+                  }
+              }
+
+              private fun paintChrome(c: Int) {
+                  window.statusBarColor = c
+                  window.navigationBarColor = c
+                  window.decorView.setBackgroundColor(c)
+                  web.setBackgroundColor(c)
+              }
+
+              private fun animateChrome(to: Int, dark: Boolean) {
+                  setIconsDark(dark)
+                  val from = chromeColor
+                  chromeColor = to
+                  if (firstChrome || from == to) {
+                      firstChrome = false
+                      paintChrome(to)
+                      return
+                  }
+                  ValueAnimator.ofArgb(from, to).apply {
+                      duration = 500
+                      addUpdateListener { paintChrome(it.animatedValue as Int) }
+                      start()
+                  }
               }
 
               @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-                  val web = WebView(this)
-                  web.setBackgroundColor(Color.parseColor("#FBF1F1"))
+                  chromeColor = prefs.getInt("bg", chromeColor)
+                  web = WebView(this)
                   web.settings.javaScriptEnabled = true
+                  if (Build.VERSION.SDK_INT in 29..32) {
+                      @Suppress("DEPRECATION")
+                      web.settings.forceDark = WebSettings.FORCE_DARK_OFF
+                  }
                   web.addJavascriptInterface(Bridge(), "Android")
-                  web.loadDataWithBaseURL(null, buildHtml(), "text/html", "utf-8", null)
                   setContentView(web)
+                  paintChrome(chromeColor)
+                  setIconsDark(prefs.getBoolean("dark", false))
+
+                  val html = assets.open("index.html").bufferedReader(Charsets.UTF_8).use { it.readText() }
+                      .replace("__DATA__", dataJson())
+                  web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+
                   BaseWidget.updateAll(this)
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onBackPressed() {
+                  web.evaluateJavascript("closeSheet()") { r -> if (r != "true") finish() }
               }
           }
           FILE_END
@@ -794,6 +836,262 @@ jobs:
               android:updatePeriodMillis="1800000"
               android:initialLayout="@layout/widget_tiny"
               android:widgetCategory="home_screen" />
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/assets/index.html')"
+          cat > 'app/src/main/assets/index.html' <<'FILE_END'
+          <!DOCTYPE html>
+          <html lang="ru">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+          <title>Расписание 9А</title>
+          <style>
+          :root{--bg:#FBF1F1;--card:#FFFFFF;--text:#7F0000;--muted:#A65A5A;--accent:#8B0000;--on:#FFFFFF;--line:#EBD5D5;--shadow:0 3px 12px rgba(90,0,0,.09)}
+          *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+          html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,'Roboto',sans-serif}
+          body{display:flex;flex-direction:column}
+          .ready *{transition:background-color .5s ease,color .5s ease,border-color .5s ease,box-shadow .5s ease,fill .5s ease,stroke .5s ease,opacity .4s ease}
+
+          #top{display:flex;align-items:center;justify-content:space-between;padding:14px 18px 6px}
+          .eyebrow{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:600}
+          .title{font-size:28px;font-weight:800;line-height:1.15;color:var(--text)}
+          .icon-btn{width:46px;height:46px;border-radius:16px;border:1px solid var(--line);background:var(--card);color:var(--text);display:flex;align-items:center;justify-content:center;padding:0;box-shadow:var(--shadow)}
+          .icon-btn:active{transform:scale(.94)}
+          .icon-btn svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+
+          #chips{display:flex;gap:8px;padding:8px 16px 10px}
+          .chip{flex:1;position:relative;border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:14px;padding:10px 0 14px;font-size:14px;font-weight:700;font-family:inherit}
+          .chip.on{background:var(--accent);border-color:var(--accent);color:var(--on)}
+          .chip.today::after{content:'';position:absolute;bottom:6px;left:50%;width:4px;height:4px;margin-left:-2px;border-radius:50%;background:currentColor}
+
+          #pager{flex:1;min-height:0;display:flex;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scrollbar-width:none;overscroll-behavior-x:contain}
+          #pager::-webkit-scrollbar{display:none}
+          .day{flex:0 0 100%;height:100%;overflow-y:auto;scroll-snap-align:start;scroll-snap-stop:always;padding:4px 16px 32px}
+          .dayhead{padding:4px 4px 2px}
+          .dname{font-size:24px;font-weight:800;color:var(--text)}
+          .dsub{font-size:13px;color:var(--muted);margin-top:2px}
+
+          @keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+          .card{display:flex;align-items:center;gap:14px;background:var(--card);border:1px solid var(--line);border-radius:20px;padding:12px 14px;margin:10px 0;box-shadow:var(--shadow);animation:rise .5s ease backwards;animation-delay:calc(var(--i) * 45ms)}
+          .card.now{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
+          .card.past{opacity:.5}
+          .num{width:36px;height:36px;border-radius:12px;background:var(--accent);color:var(--on);display:flex;align-items:center;justify-content:center;font-weight:800;flex:none}
+          .mid{flex:1;min-width:0}
+          .subj{font-size:17px;font-weight:700;color:var(--text)}
+          .rem{display:none;font-size:12px;font-weight:600;color:var(--muted);margin-top:2px}
+          .card.now .rem{display:block}
+          .time{text-align:right;font-size:13px;color:var(--muted);line-height:1.4;font-variant-numeric:tabular-nums;flex:none}
+
+          .backdrop{position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.5);opacity:0;pointer-events:none;z-index:5}
+          .backdrop.show{opacity:1;pointer-events:auto}
+          .sheet{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--card);border-radius:28px 28px 0 0;padding:10px 20px 26px;transform:translateY(105%);box-shadow:0 -8px 30px rgba(0,0,0,.3)}
+          .ready .sheet{transition:transform .38s cubic-bezier(.2,.8,.2,1),background-color .5s ease,color .5s ease}
+          .sheet.show{transform:none}
+          .grab{width:42px;height:4px;border-radius:2px;background:var(--line);margin:0 auto 12px}
+          .sheet h1{margin:0 0 4px;font-size:20px;color:var(--text)}
+          .sheet h2{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:16px 0 8px}
+          .seg{display:flex;background:var(--bg);border-radius:16px;padding:4px;gap:4px}
+          .seg button{flex:1;border:0;background:transparent;color:var(--text);padding:11px 0;border-radius:12px;font-size:14px;font-weight:700;font-family:inherit}
+          .seg button.on{background:var(--accent);color:var(--on)}
+          .swatches{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+          .sw{border:2px solid transparent;background:none;border-radius:18px;padding:8px 0 6px;color:var(--text);font-size:12px;font-weight:700;font-family:inherit;display:flex;flex-direction:column;align-items:center;gap:6px}
+          .sw i{width:46px;height:46px;border-radius:50%;display:block;border:1px solid var(--line)}
+          .sw.on{border-color:var(--accent)}
+          .row-btn{width:100%;margin-top:18px;padding:13px;border-radius:16px;border:1px solid var(--line);background:transparent;color:var(--text);font-size:15px;font-weight:700;font-family:inherit}
+          </style>
+          </head>
+          <body>
+          <header id="top">
+            <div>
+              <div class="eyebrow" id="date"></div>
+              <div class="title">Расписание 9А</div>
+            </div>
+            <button class="icon-btn" id="themeBtn" aria-label="Темы">
+              <svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.9 1.5-1.9-.3-1 .3-2.1 1.4-2.1H17a4 4 0 0 0 4-4c0-5-4-10-9-10z"/><circle cx="7.5" cy="11.5" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15" cy="8" r="1"/></svg>
+            </button>
+          </header>
+          <nav id="chips"></nav>
+          <main id="pager"></main>
+
+          <div class="backdrop" id="bd"></div>
+          <div class="sheet" id="sheet">
+            <div class="grab"></div>
+            <h1>Оформление</h1>
+            <h2>Режим</h2>
+            <div class="seg" id="seg">
+              <button data-m="auto">Авто</button>
+              <button data-m="light">Светлая</button>
+              <button data-m="dark">Тёмная</button>
+            </div>
+            <h2>Тема</h2>
+            <div class="swatches" id="sw"></div>
+            <button class="row-btn" id="alarmBtn">⏰ Точные будильники для виджета</button>
+          </div>
+
+          <script>
+          var DATA = __DATA__;
+
+          var THEMES = {
+            bordo: {name:'Бордо',
+              l:{bg:'#FBF1F1',card:'#FFFFFF',text:'#7F0000',muted:'#A65A5A',accent:'#8B0000',on:'#FFFFFF',line:'#EBD5D5'},
+              d:{bg:'#170B0D',card:'#261316',text:'#FF8E8E',muted:'#B96B6E',accent:'#C62828',on:'#FFFFFF',line:'#3A2024'}},
+            rose: {name:'Роза',
+              l:{bg:'#FFEEF1',card:'#FFFFFF',text:'#7A0A22',muted:'#B0566A',accent:'#A8173B',on:'#FFFFFF',line:'#F5D3DA'},
+              d:{bg:'#1E0D13',card:'#2E1720',text:'#FF9AB0',muted:'#C0708A',accent:'#D81B60',on:'#FFFFFF',line:'#43232D'}},
+            sand: {name:'Песок',
+              l:{bg:'#F7EDDD',card:'#FFFAF1',text:'#7A130E',muted:'#A8613F',accent:'#8E2A1C',on:'#FFFFFF',line:'#E8D6BA'},
+              d:{bg:'#1B1410',card:'#292019',text:'#F29480',muted:'#B87866',accent:'#BF4A33',on:'#FFFFFF',line:'#3D3027'}},
+            slate:{name:'Графит',
+              l:{bg:'#ECEDF1',card:'#FFFFFF',text:'#7B1118',muted:'#9A5A60',accent:'#8E1B24',on:'#FFFFFF',line:'#D8DAE1'},
+              d:{bg:'#0F1013',card:'#1A1C21',text:'#FF8F96',muted:'#B26E74',accent:'#B3262F',on:'#FFFFFF',line:'#2B2E35'}}
+          };
+          var KEYS = ['bordo','rose','sand','slate'];
+          var SHORT = ['Пн','Вт','Ср','Чт','Пт'];
+          var MONTHS = ['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'];
+
+          function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+          function hm(s){var h=Math.floor(s/3600),m=Math.floor(s%3600/60);return (h<10?'0':'')+h+':'+(m<10?'0':'')+m;}
+          function plural(n){return n==1?'урок':(n<5?'урока':'уроков');}
+          function isDark(){return DATA.m==='dark'||(DATA.m==='auto'&&DATA.sys);}
+
+          /* ---------- тема ---------- */
+          function paintSheet(d){
+            [].forEach.call(document.querySelectorAll('#seg button'),function(b){b.classList.toggle('on',b.getAttribute('data-m')===DATA.m);});
+            [].forEach.call(document.querySelectorAll('.sw'),function(b){
+              var p=b.getAttribute('data-p'),c=THEMES[p][d?'d':'l'];
+              b.classList.toggle('on',p===DATA.p);
+              b.querySelector('i').style.background='linear-gradient(135deg,'+c.bg+' 50%,'+c.accent+' 50%)';
+            });
+          }
+          function applyTheme(){
+            var d=isDark(),t=THEMES[DATA.p][d?'d':'l'],r=document.documentElement.style;
+            for(var k in t){r.setProperty('--'+k,t[k]);}
+            r.setProperty('--shadow','0 3px 12px '+(d?'rgba(0,0,0,.4)':'rgba(90,0,0,.09)'));
+            r.setProperty('color-scheme',d?'dark':'light');
+            paintSheet(d);
+            if(window.Android){Android.chrome(t.bg,d);}
+          }
+          function saveTheme(){if(window.Android){Android.save(DATA.p,DATA.m);}}
+
+          /* ---------- шторка ---------- */
+          var bd=document.getElementById('bd'),sheet=document.getElementById('sheet');
+          function openSheet(){bd.classList.add('show');sheet.classList.add('show');}
+          function closeSheet(){var was=sheet.classList.contains('show');bd.classList.remove('show');sheet.classList.remove('show');return was;}
+          document.getElementById('themeBtn').onclick=openSheet;
+          bd.onclick=closeSheet;
+          document.getElementById('alarmBtn').onclick=function(){if(window.Android){Android.requestExact();}};
+          [].forEach.call(document.querySelectorAll('#seg button'),function(b){
+            b.onclick=function(){DATA.m=b.getAttribute('data-m');applyTheme();saveTheme();};
+          });
+          var swHtml='';
+          KEYS.forEach(function(k){swHtml+='<button class="sw" data-p="'+k+'"><i></i>'+THEMES[k].name+'</button>';});
+          document.getElementById('sw').innerHTML=swHtml;
+          [].forEach.call(document.querySelectorAll('.sw'),function(b){
+            b.onclick=function(){DATA.p=b.getAttribute('data-p');applyTheme();saveTheme();};
+          });
+
+          /* ---------- дни и уроки ---------- */
+          var nowDate=new Date();
+          var nowDow=(nowDate.getDay()+6)%7; /* 0 = понедельник */
+          document.getElementById('date').textContent=DATA.days[nowDow]+', '+nowDate.getDate()+' '+MONTHS[nowDate.getMonth()];
+
+          var pager=document.getElementById('pager'),chipsEl=document.getElementById('chips');
+          var html='',ch='';
+          for(var d=0;d<5;d++){
+            var L=DATA.lessons[d];
+            html+='<section class="day"><div class="dayhead"><div class="dname">'+esc(DATA.days[d])+'</div><div class="dsub">'+L.length+' '+plural(L.length)+' · '+hm(DATA.bells[0][0])+'–'+hm(DATA.bells[L.length-1][1])+'</div></div>';
+            for(var i=0;i<L.length;i++){
+              var b=DATA.bells[i];
+              html+='<div class="card" style="--i:'+i+'" data-d="'+d+'" data-i="'+i+'"><div class="num">'+(i+1)+'</div><div class="mid"><div class="subj">'+esc(L[i])+'</div><div class="rem"></div></div><div class="time">'+hm(b[0])+'<br>'+hm(b[1])+'</div></div>';
+            }
+            html+='</section>';
+            ch+='<button class="chip'+(d===nowDow?' today':'')+'" data-d="'+d+'">'+SHORT[d]+'</button>';
+          }
+          pager.innerHTML=html;
+          chipsEl.innerHTML=ch;
+          var chipList=[].slice.call(chipsEl.children);
+          chipList.forEach(function(c){
+            c.onclick=function(){var d=+c.getAttribute('data-d');pager.scrollTo({left:d*pager.clientWidth,behavior:'smooth'});};
+          });
+          var cur=-1;
+          function sync(){
+            var i=Math.round(pager.scrollLeft/Math.max(1,pager.clientWidth));
+            if(i!==cur){cur=i;chipList.forEach(function(c,k){c.classList.toggle('on',k===i);});}
+          }
+          pager.addEventListener('scroll',sync,{passive:true});
+          function goStart(){pager.scrollLeft=Math.min(nowDow,4)*pager.clientWidth;sync();}
+          goStart();
+          window.addEventListener('load',goStart);
+
+          function markNow(){
+            var n=new Date(),sec=n.getHours()*3600+n.getMinutes()*60+n.getSeconds(),wd=nowDow<5;
+            [].forEach.call(document.querySelectorAll('.card'),function(c){
+              var d=+c.getAttribute('data-d'),i=+c.getAttribute('data-i'),b=DATA.bells[i],on=false,past=false,rem='';
+              if(wd&&d===nowDow){
+                if(sec>=b[0]&&sec<b[1]){on=true;rem='до звонка '+Math.ceil((b[1]-sec)/60)+' мин';}
+                else if(sec>=b[1]){past=true;}
+              }
+              c.classList.toggle('now',on);
+              c.classList.toggle('past',past);
+              c.querySelector('.rem').textContent=rem;
+            });
+          }
+          markNow();
+          setInterval(markNow,20000);
+
+          /* ---------- старт ---------- */
+          applyTheme();
+          requestAnimationFrame(function(){requestAnimationFrame(function(){document.documentElement.classList.add('ready');});});
+          </script>
+          </body>
+          </html>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/ic_launcher_bg.xml')"
+          cat > 'app/src/main/res/drawable/ic_launcher_bg.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#FFB71C1C" android:endColor="#FF4A0000" android:angle="315" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/ic_launcher_fg.xml')"
+          cat > 'app/src/main/res/drawable/ic_launcher_fg.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <!-- страницы -->
+              <path android:fillColor="#FFE9D6" android:pathData="M36,30 H78 A3,3 0 0 1 81,33 V79 A3,3 0 0 1 78,82 H36 Z" />
+              <path android:fillColor="#E8CDB4" android:pathData="M76,30 H78 A3,3 0 0 1 81,33 V79 A3,3 0 0 1 78,82 H76 Z" />
+              <!-- обложка -->
+              <path android:fillColor="#FFF8F2" android:pathData="M36,26 H74 A4,4 0 0 1 78,30 V76 A4,4 0 0 1 74,80 H36 Z" />
+              <!-- корешок -->
+              <path android:fillColor="#7F0000" android:pathData="M40,26 H33 A4,4 0 0 0 29,30 V76 A4,4 0 0 0 33,80 H40 Z" />
+              <path android:fillColor="#A31515" android:pathData="M34,26 H36 V80 H34 Z" />
+              <!-- закладка -->
+              <path android:fillColor="#C62828" android:pathData="M64,26 H72 V46 L68,42 L64,46 Z" />
+              <!-- надписи на обложке -->
+              <path android:fillColor="#7F0000" android:pathData="M46,54 H66 A2,2 0 0 1 66,58 H46 A2,2 0 0 1 46,54 Z" />
+              <path android:fillColor="#B35A5A" android:pathData="M46,63 H60 A2,2 0 0 1 60,67 H46 A2,2 0 0 1 46,63 Z" />
+              <path android:fillColor="#B35A5A" android:pathData="M46,72 H56 A2,2 0 0 1 56,76 H46 A2,2 0 0 1 46,72 Z" />
+          </vector>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml')"
+          cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_launcher_bg" />
+              <foreground android:drawable="@drawable/ic_launcher_fg" />
+          </adaptive-icon>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml')"
+          cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_launcher_bg" />
+              <foreground android:drawable="@drawable/ic_launcher_fg" />
+          </adaptive-icon>
           FILE_END
           mkdir -p "$(dirname 'build.gradle.kts')"
           cat > 'build.gradle.kts' <<'FILE_END'
