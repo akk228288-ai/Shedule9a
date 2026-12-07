@@ -33,6 +33,7 @@ jobs:
               kotlinOptions { jvmTarget = "17" }
           }
           FILE_END
+
           mkdir -p "$(dirname 'app/src/main/AndroidManifest.xml')"
           cat > 'app/src/main/AndroidManifest.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
@@ -42,6 +43,7 @@ jobs:
               <application android:label="@string/app_name" android:allowBackup="true"
                   android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round">
                   <activity android:name=".MainActivity" android:exported="true"
+                      android:launchMode="singleTop"
                       android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
@@ -84,6 +86,190 @@ jobs:
               </application>
           </manifest>
           FILE_END
+
+          mkdir -p "$(dirname 'app/src/main/java/com/example/schedule9a/Schedule.kt')"
+          cat > 'app/src/main/java/com/example/schedule9a/Schedule.kt' <<'FILE_END'
+          package com.example.schedule9a
+
+          import android.content.Context
+          import org.json.JSONObject
+          import java.time.LocalDateTime
+          import java.time.LocalTime
+
+          /** Расписание. Значения по умолчанию; пользовательские — в SharedPreferences "ui"/"schedule". */
+          object Schedule {
+              val defaultLessons: List<List<String>> = listOf(
+                  listOf("Разговор о важном", "Английский язык", "Русский язык", "Физика", "Информатика", "География", "Математика"),
+                  listOf("Литература", "Математика", "Математика", "Труд (технология)", "Русский язык", "Физкультура", "ОБЗР"),
+                  listOf("Физика", "Биология", "Математика", "География", "Физкультура", "Литература", "Химия"),
+                  listOf("Математика", "Физкультура", "Русский язык", "Английский язык", "История", "Химия"),
+                  listOf("Физика", "Математика", "Литература", "Биология", "История", "Английский язык", "Обществознание"),
+              )
+
+              private val defaultBellsHm: List<Pair<Pair<Int, Int>, Pair<Int, Int>>> = listOf(
+                  (8 to 30) to (9 to 10),
+                  (9 to 20) to (10 to 0),
+                  (10 to 15) to (10 to 55),
+                  (11 to 10) to (11 to 50),
+                  (12 to 5) to (12 to 45),
+                  (12 to 55) to (13 to 35),
+                  (13 to 40) to (14 to 20),
+              )
+
+              private val defaultBells: List<Pair<Int, Int>> = defaultBellsHm.map { (s, e) ->
+                  (s.first * 3600 + s.second * 60) to (e.first * 3600 + e.second * 60)
+              }
+
+              val dayNames = listOf("Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье")
+              val months = listOf("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
+
+              class Data(val lessons: List<List<String>>, val bells: List<Pair<Int, Int>>)
+
+              fun load(ctx: Context): Data {
+                  val json = ctx.getSharedPreferences("ui", Context.MODE_PRIVATE).getString("schedule", null)
+                      ?: return Data(defaultLessons, defaultBells)
+                  return try {
+                      val o = JSONObject(json)
+                      val la = o.getJSONArray("lessons")
+                      val lessons = (0 until la.length()).map { d ->
+                          val da = la.getJSONArray(d)
+                          (0 until da.length()).map { i -> da.getString(i) }
+                      }
+                      val ba = o.getJSONArray("bells")
+                      val bells = (0 until ba.length()).map { i ->
+                          val e = ba.getJSONArray(i)
+                          e.getInt(0) to e.getInt(1)
+                      }
+                      if (lessons.isEmpty() || bells.isEmpty()) Data(defaultLessons, defaultBells)
+                      else Data(lessons, bells)
+                  } catch (e: Exception) {
+                      Data(defaultLessons, defaultBells)
+                  }
+              }
+
+              class State(
+                  val dayIndex: Int,
+                  val current: Int,
+                  val label: String,
+                  val caption: String,
+                  val remainingMs: Long?,
+                  val idleText: String,
+                  val nextChange: LocalDateTime,
+                  val nowSec: Int,
+              )
+
+              fun short(name: String): String = when (name) {
+                  "Английский язык" -> "Английский"
+                  "Русский язык" -> "Русский"
+                  "Труд (технология)" -> "Технология"
+                  "Разговор о важном" -> "Разговор"
+                  "Обществознание" -> "Обществозн."
+                  else -> name
+              }
+
+              fun state(data: Data, now: LocalDateTime): State {
+                  val dow = now.dayOfWeek.value
+                  val day = now.toLocalDate()
+                  val tomorrow = day.plusDays(1).atTime(0, 1)
+                  val nowMs = now.toLocalTime().toNanoOfDay() / 1_000_000
+                  val nowSec = (nowMs / 1000).toInt()
+                  if (dow > 5) return State(0, -1, "Выходной", "в понедельник уроки с 8:30", null, "—", tomorrow, nowSec)
+                  val lessonsToday = data.lessons.getOrElse(dow - 1) { emptyList() }
+                  val n = lessonsToday.size
+                  if (n == 0) return State(0, -1, "Нет уроков", "", null, "—", tomorrow, nowSec)
+                  for (i in 0 until n) {
+                      if (i >= data.bells.size) break
+                      val (s, e) = data.bells[i]
+                      if (nowMs >= s * 1000L && nowMs < e * 1000L)
+                          return State(dow - 1, i, "Урок ${i + 1}", "до звонка", e * 1000L - nowMs, "",
+                              day.atTime(LocalTime.ofSecondOfDay(e.toLong())), nowSec)
+                      if (nowMs < s * 1000L)
+                          return State(dow - 1, -1, if (i == 0) "До первого урока" else "Перемена", "до урока ${i + 1}",
+                              s * 1000L - nowMs, "", day.atTime(LocalTime.ofSecondOfDay(s.toLong())), nowSec)
+                  }
+                  return State(dow - 1, -1, "Уроки закончились", "хорошего вечера", null, "✓", tomorrow, nowSec)
+              }
+          }
+          FILE_END
+
+          mkdir -p "$(dirname 'app/src/main/java/com/example/schedule9a/WidgetThemes.kt')"
+          cat > 'app/src/main/java/com/example/schedule9a/WidgetThemes.kt' <<'FILE_END'
+          package com.example.schedule9a
+
+          import android.content.Context
+          import android.graphics.Color
+          import org.json.JSONObject
+
+          object WidgetThemes {
+              class T(
+                  val name: String, val bg1: String, val bg2: String, val text: String,
+                  val muted: String, val acc: String, val light: Boolean, val bgRes: Int, val rowRes: Int,
+              ) {
+                  val textC = Color.parseColor(text)
+                  val mutedC = Color.parseColor(muted)
+                  val accC = Color.parseColor(acc)
+                  val bgC = Color.parseColor(bg1)
+              }
+
+              val all: List<T> = listOf(
+                  T("Графит", "#2A2A30", "#111114", "#FFFFFF", "#9A9AA0", "#FFFFFF", false, R.drawable.widget_bg_0, R.drawable.row_on_0),
+                  T("Полночь", "#0B0B0B", "#000000", "#FFFFFF", "#8A8A8A", "#FF6B6B", false, R.drawable.widget_bg_1, R.drawable.row_on_1),
+                  T("Бордо", "#7A0F1E", "#3A0610", "#FFEDEE", "#E0A0A6", "#FFFFFF", false, R.drawable.widget_bg_2, R.drawable.row_on_2),
+                  T("Океан", "#1E3A5F", "#0B1B33", "#FFFFFF", "#9DB6D6", "#7CC4FF", false, R.drawable.widget_bg_3, R.drawable.row_on_3),
+                  T("Фиолет", "#4B2A7A", "#1E1033", "#FFFFFF", "#BBA6DB", "#D1B3FF", false, R.drawable.widget_bg_4, R.drawable.row_on_4),
+                  T("Закат", "#F2674A", "#A82A5A", "#FFFFFF", "#FFE0D6", "#FFFFFF", false, R.drawable.widget_bg_5, R.drawable.row_on_5),
+                  T("Роза", "#C2185B", "#6A0F3A", "#FFFFFF", "#F7B6D0", "#FFFFFF", false, R.drawable.widget_bg_6, R.drawable.row_on_6),
+                  T("Янтарь", "#5A3A12", "#2A1A06", "#FFF3E0", "#D2B48C", "#FFB74D", false, R.drawable.widget_bg_7, R.drawable.row_on_7),
+                  T("Сталь", "#3A4350", "#1B2028", "#FFFFFF", "#A5B0BD", "#E3E8EE", false, R.drawable.widget_bg_8, R.drawable.row_on_8),
+                  T("Светлая", "#FFFFFF", "#EDEDF2", "#1B1B1F", "#6B6B73", "#8B0000", true, R.drawable.widget_bg_9, R.drawable.row_on_9),
+                  T("Песок", "#F7EDDD", "#E9D8BC", "#4A1410", "#8A5A45", "#8E2A1C", true, R.drawable.widget_bg_10, R.drawable.row_on_10),
+                  T("Лёд", "#E8F1FA", "#C9DDF0", "#12304F", "#5A7896", "#1565C0", true, R.drawable.widget_bg_11, R.drawable.row_on_11),
+              )
+
+              const val CUSTOM = 12
+              val total = all.size + 1
+
+              fun index(ctx: Context): Int =
+                  ctx.getSharedPreferences("ui", Context.MODE_PRIVATE).getInt("wtheme", 0).coerceIn(0, total - 1)
+
+              fun current(ctx: Context): T {
+                  val i = index(ctx)
+                  if (i < all.size) return all[i]
+                  return custom(ctx)
+              }
+
+              private fun custom(ctx: Context): T {
+                  val json = ctx.getSharedPreferences("ui", Context.MODE_PRIVATE).getString("wcustom", null)
+                      ?: return all[0]
+                  return try {
+                      val o = JSONObject(json)
+                      val bg = o.getString("bg")
+                      val text = o.getString("text")
+                      val acc = o.getString("accent")
+                      val bgInt = Color.parseColor(bg)
+                      val textInt = Color.parseColor(text)
+                      val bg2 = darken(bgInt, 0.55f)
+                      val muted = blend(textInt, bgInt, 0.45f)
+                      T("Своя", bg, hex(bg2), text, hex(muted), acc, isLight(bgInt), 0, 0)
+                  } catch (e: Exception) { all[0] }
+              }
+
+              private fun isLight(c: Int): Boolean {
+                  val lum = 0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)
+                  return lum > 140
+              }
+              private fun darken(c: Int, f: Float): Int =
+                  Color.rgb((Color.red(c) * f).toInt(), (Color.green(c) * f).toInt(), (Color.blue(c) * f).toInt())
+              private fun blend(a: Int, b: Int, f: Float): Int =
+                  Color.rgb(
+                      (Color.red(a) * (1 - f) + Color.red(b) * f).toInt(),
+                      (Color.green(a) * (1 - f) + Color.green(b) * f).toInt(),
+                      (Color.blue(a) * (1 - f) + Color.blue(b) * f).toInt(),
+                  )
+              private fun hex(c: Int): String = String.format("#%06X", 0xFFFFFF and c)
+          }
+          FILE_END
+
           mkdir -p "$(dirname 'app/src/main/java/com/example/schedule9a/BaseWidget.kt')"
           cat > 'app/src/main/java/com/example/schedule9a/BaseWidget.kt' <<'FILE_END'
           package com.example.schedule9a
@@ -95,13 +281,13 @@ jobs:
           import android.content.ComponentName
           import android.content.Context
           import android.content.Intent
+          import android.graphics.Color
           import android.os.Build
           import android.view.View
           import android.widget.RemoteViews
           import java.time.LocalDateTime
           import java.time.ZoneId
 
-          /** Пять размеров виджета: таймер, один урок, три урока, весь день, квадрат. */
           class TinyWidget : BaseWidget()
           class SmallWidget : BaseWidget()
           class MediumWidget : BaseWidget()
@@ -148,6 +334,14 @@ jobs:
                       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                   )
 
+                  private fun launchPending(ctx: Context): PendingIntent = PendingIntent.getActivity(
+                      ctx, 1,
+                      Intent(ctx, MainActivity::class.java).apply {
+                          flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                      },
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                  )
+
                   private fun hm(sec: Int) = "%02d:%02d".format(sec / 3600, sec % 3600 / 60)
 
                   fun updateAll(ctx: Context) {
@@ -157,9 +351,9 @@ jobs:
                           .filter { it.second.isNotEmpty() }
                       if (targets.isEmpty()) return
                       val now = LocalDateTime.now()
-                      val st = Schedule.state(now)
-                      for ((cfg, ids) in targets) mgr.updateAppWidget(ids, build(ctx, cfg, now, st))
-                      // Пока идёт отсчёт, обновляемся каждую минуту; иначе — на ближайшем звонке
+                      val data = Schedule.load(ctx)
+                      val st = Schedule.state(data, now)
+                      for ((cfg, ids) in targets) mgr.updateAppWidget(ids, build(ctx, cfg, now, data, st))
                       var next = st.nextChange
                       if (st.remainingMs != null) {
                           val minute = now.plusMinutes(1).withSecond(0).withNano(0)
@@ -168,22 +362,28 @@ jobs:
                       scheduleNext(ctx, next)
                   }
 
-                  /** Остаток без секунд: «0:23» во время урока, «15 мин» на перемене. */
                   private fun remainingText(st: Schedule.State): String {
                       val min = (((st.remainingMs ?: 0L) + 59_999L) / 60_000L).toInt()
                       return if (st.label == "Перемена") "$min мин" else "%d:%02d".format(min / 60, min % 60)
                   }
 
-                  private fun build(ctx: Context, c: Cfg, now: LocalDateTime, st: Schedule.State): RemoteViews {
+                  private fun build(ctx: Context, c: Cfg, now: LocalDateTime, data: Schedule.Data, st: Schedule.State): RemoteViews {
                       val th = WidgetThemes.current(ctx)
                       val rgbText = th.textC and 0xFFFFFF
                       val rgbMuted = th.mutedC and 0xFFFFFF
-                      val list = Schedule.lessons[st.dayIndex]
+                      val list = data.lessons.getOrElse(st.dayIndex) { emptyList() }
                       val isWeekday = now.dayOfWeek.value <= 5
                       val rv = RemoteViews(ctx.packageName, c.layout)
 
-                      // Тема: фон и основные цвета
-                      rv.setInt(R.id.root, "setBackgroundResource", th.bgRes)
+                      // клик по виджету открывает приложение
+                      rv.setOnClickPendingIntent(R.id.root, launchPending(ctx))
+
+                      // тема: фон (ресурс для пресетов, solid для своей)
+                      if (th.bgRes != 0) {
+                          rv.setInt(R.id.root, "setBackgroundResource", th.bgRes)
+                      } else {
+                          rv.setInt(R.id.root, "setBackgroundColor", th.bgC)
+                      }
                       rv.setTextColor(R.id.label, th.mutedC)
                       rv.setTextColor(R.id.caption, th.mutedC)
                       rv.setTextColor(R.id.timer, th.accC)
@@ -198,11 +398,10 @@ jobs:
                           rv.setTextColor(R.id.wtitle, th.textC)
                       }
 
-                      // С какого урока начинать список: у маленьких виджетов — с текущего или ближайшего
                       val ref = when {
                           st.current >= 0 -> st.current
                           !isWeekday -> 0
-                          else -> (0 until list.size).firstOrNull { Schedule.bells[it].first > st.nowSec } ?: list.size
+                          else -> (0 until list.size).firstOrNull { it < data.bells.size && data.bells[it].first > st.nowSec } ?: list.size
                       }
                       val start = if (!c.windowed) 0 else if (ref >= list.size) -1 else ref
                       for (i in 0 until c.rows) {
@@ -211,7 +410,8 @@ jobs:
                                   rv.setViewVisibility(rows[i], View.VISIBLE)
                                   rv.setTextViewText(times[i], "")
                                   rv.setTextViewText(subjects[i], "На сегодня всё")
-                                  rv.setInt(rows[i], "setBackgroundResource", 0)
+                                  if (th.rowRes != 0) rv.setInt(rows[i], "setBackgroundResource", 0)
+                                  else rv.setInt(rows[i], "setBackgroundColor", Color.TRANSPARENT)
                                   rv.setTextColor(subjects[i], th.textC)
                               } else {
                                   rv.setViewVisibility(rows[i], View.GONE)
@@ -219,16 +419,20 @@ jobs:
                               continue
                           }
                           val k = start + i
-                          if (k >= list.size) { rv.setViewVisibility(rows[i], View.GONE); continue }
+                          if (k >= list.size || k >= data.bells.size) { rv.setViewVisibility(rows[i], View.GONE); continue }
                           rv.setViewVisibility(rows[i], View.VISIBLE)
-                          rv.setTextViewText(times[i], hm(Schedule.bells[k].first))
+                          rv.setTextViewText(times[i], hm(data.bells[k].first))
                           rv.setTextViewText(subjects[i], if (c.fade) Schedule.short(list[k]) else list[k])
                           val on = k == st.current
                           val past = !c.windowed && isWeekday &&
-                              (if (st.current != -1) k < st.current else Schedule.bells[k].second <= st.nowSec)
-                          rv.setInt(rows[i], "setBackgroundResource", if (on) th.rowRes else 0)
+                              (if (st.current != -1) k < st.current else data.bells[k].second <= st.nowSec)
+                          if (th.rowRes != 0) {
+                              rv.setInt(rows[i], "setBackgroundResource", if (on) th.rowRes else 0)
+                          } else {
+                              val bgc = if (on) Color.argb(0x44, Color.red(th.accC), Color.green(th.accC), Color.blue(th.accC)) else Color.TRANSPARENT
+                              rv.setInt(rows[i], "setBackgroundColor", bgc)
+                          }
                           if (c.fade) {
-                              // Прошедшие уроки гаснут, будущие постепенно тускнеют
                               val a = if (k < ref) 0x55 else (0xFF - 0x1E * (k - ref)).coerceAtLeast(0x66)
                               rv.setTextColor(subjects[i], if (on) th.accC else (a shl 24) or rgbText)
                               rv.setTextColor(times[i], (a shl 24) or rgbMuted)
@@ -267,6 +471,7 @@ jobs:
               }
           }
           FILE_END
+
           mkdir -p "$(dirname 'app/src/main/java/com/example/schedule9a/MainActivity.kt')"
           cat > 'app/src/main/java/com/example/schedule9a/MainActivity.kt' <<'FILE_END'
           package com.example.schedule9a
@@ -291,7 +496,7 @@ jobs:
 
               private lateinit var web: WebView
               private val prefs by lazy { getSharedPreferences("ui", MODE_PRIVATE) }
-              private val themeKeys = listOf("bordo", "rose", "sand", "slate", "cherry", "coral", "lavender", "ocean", "gold", "dusk", "mono", "peach")
+              private val themeKeys = listOf("bordo", "rose", "sand", "slate", "cherry", "coral", "lavender", "ocean", "gold", "dusk", "mono", "peach", "custom")
               private val modes = listOf("auto", "light", "dark")
               private val sizes = listOf("s", "m", "l")
               private var chromeColor = Color.parseColor("#FBF1F1")
@@ -314,8 +519,25 @@ jobs:
 
                   @JavascriptInterface
                   fun saveWidget(i: Int) {
-                      if (i < 0 || i >= WidgetThemes.all.size) return
+                      if (i < 0 || i >= WidgetThemes.total) return
                       prefs.edit().putInt("wtheme", i).apply()
+                      runOnUiThread { BaseWidget.updateAll(this@MainActivity) }
+                  }
+
+                  @JavascriptInterface
+                  fun saveSchedule(json: String) {
+                      prefs.edit().putString("schedule", json).apply()
+                      runOnUiThread { BaseWidget.updateAll(this@MainActivity) }
+                  }
+
+                  @JavascriptInterface
+                  fun saveAppCustom(json: String) {
+                      prefs.edit().putString("appcustom", json).apply()
+                  }
+
+                  @JavascriptInterface
+                  fun saveWidgetCustom(json: String) {
+                      prefs.edit().putString("wcustom", json).apply()
                       runOnUiThread { BaseWidget.updateAll(this@MainActivity) }
                   }
 
@@ -334,13 +556,14 @@ jobs:
                   val m = (prefs.getString("m", "auto") ?: "auto").let { if (it in modes) it else "auto" }
                   val f = (prefs.getString("fs", "m") ?: "m").let { if (it in sizes) it else "m" }
                   val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+                  val data = Schedule.load(this)
                   val sb = StringBuilder("{")
                   sb.append("\"days\":[").append(Schedule.dayNames.joinToString(",") { js(it) }).append("],")
                   sb.append("\"lessons\":[")
-                      .append(Schedule.lessons.joinToString(",") { day -> day.joinToString(",", "[", "]") { js(it) } })
+                      .append(data.lessons.joinToString(",") { day -> day.joinToString(",", "[", "]") { js(it) } })
                       .append("],")
                   sb.append("\"bells\":[")
-                      .append(Schedule.bells.joinToString(",") { "[" + it.first + "," + it.second + "]" })
+                      .append(data.bells.joinToString(",") { (s, e) -> "[$s,$e]" })
                       .append("],")
                   sb.append("\"wthemes\":[")
                       .append(
@@ -355,7 +578,9 @@ jobs:
                   sb.append("\"p\":").append(js(p)).append(",")
                   sb.append("\"m\":").append(js(m)).append(",")
                   sb.append("\"fs\":").append(js(f)).append(",")
-                  sb.append("\"sys\":").append(night).append("}")
+                  sb.append("\"sys\":").append(night).append(",")
+                  sb.append("\"appCustom\":").append(prefs.getString("appcustom", "null") ?: "null").append(",")
+                  sb.append("\"wCustom\":").append(prefs.getString("wcustom", "null") ?: "null").append("}")
                   return sb.toString()
               }
 
@@ -422,103 +647,117 @@ jobs:
               }
           }
           FILE_END
-          mkdir -p "$(dirname 'app/src/main/java/com/example/schedule9a/Schedule.kt')"
-          cat > 'app/src/main/java/com/example/schedule9a/Schedule.kt' <<'FILE_END'
-          package com.example.schedule9a
 
-          import java.time.LocalDateTime
-          import java.time.LocalTime
+          # --- layouts ---
+          for f in widget_tiny widget_small widget_medium widget_large widget_square; do
+            mkdir -p "$(dirname "app/src/main/res/layout/$f.xml")"
+          done
 
-          /** Здесь хранятся уроки и звонки. Если что-то поменяется — правьте только этот файл. */
-          object Schedule {
-              // Понедельник … пятница, 9А
-              val lessons: List<List<String>> = listOf(
-                  listOf("Разговор о важном", "Английский язык", "Русский язык", "Физика", "Информатика", "География", "Математика"),
-                  listOf("Литература", "Математика", "Математика", "Труд (технология)", "Русский язык", "Физкультура", "ОБЗР"),
-                  listOf("Физика", "Биология", "Математика", "География", "Физкультура", "Литература", "Химия"),
-                  listOf("Математика", "Физкультура", "Русский язык", "Английский язык", "История", "Химия"),
-                  listOf("Физика", "Математика", "Литература", "Биология", "История", "Английский язык", "Обществознание"),
-              )
-
-              /** Звонки: начало и конец каждого урока в формате (часы, минуты). */
-              private val bellsHm: List<Pair<Pair<Int, Int>, Pair<Int, Int>>> = listOf(
-                  (8 to 30) to (9 to 10),
-                  (9 to 20) to (10 to 0),
-                  (10 to 15) to (10 to 55),
-                  (11 to 10) to (11 to 50),
-                  (12 to 5) to (12 to 45),
-                  (12 to 55) to (13 to 35),
-                  (13 to 40) to (14 to 20),
-              )
-
-              /** Начало и конец каждого урока в секундах от полуночи. */
-              val bells: List<Pair<Int, Int>> = bellsHm.map { (s, e) ->
-                  (s.first * 3600 + s.second * 60) to (e.first * 3600 + e.second * 60)
-              }
-
-              val dayNames = listOf("Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье")
-              val months = listOf("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
-
-              class State(
-                  val dayIndex: Int,          // 0..4 — какое расписание показывать
-                  val current: Int,           // индекс идущего урока или -1
-                  val label: String,
-                  val caption: String,
-                  val remainingMs: Long?,     // сколько осталось до звонка (null — таймер не нужен)
-                  val idleText: String,       // что показать вместо таймера
-                  val nextChange: LocalDateTime,
-                  val nowSec: Int,
-              )
-
-              /** Короткие названия для маленького виджета. */
-              fun short(name: String): String = when (name) {
-                  "Английский язык" -> "Английский"
-                  "Русский язык" -> "Русский"
-                  "Труд (технология)" -> "Технология"
-                  "Разговор о важном" -> "Разговор"
-                  "Обществознание" -> "Обществозн."
-                  else -> name
-              }
-
-              fun state(now: LocalDateTime): State {
-                  val dow = now.dayOfWeek.value // 1..7
-                  val day = now.toLocalDate()
-                  val tomorrow = day.plusDays(1).atTime(0, 1)
-                  val nowMs = now.toLocalTime().toNanoOfDay() / 1_000_000
-                  val nowSec = (nowMs / 1000).toInt()
-                  if (dow > 5) return State(0, -1, "Выходной", "в понедельник уроки с 8:30", null, "—", tomorrow, nowSec)
-                  val n = lessons[dow - 1].size
-                  for (i in 0 until n) {
-                      val (s, e) = bells[i]
-                      if (nowMs >= s * 1000L && nowMs < e * 1000L)
-                          return State(dow - 1, i, "Урок ${i + 1}", "до звонка", e * 1000L - nowMs, "",
-                              day.atTime(LocalTime.ofSecondOfDay(e.toLong())), nowSec)
-                      if (nowMs < s * 1000L)
-                          return State(dow - 1, -1, if (i == 0) "До первого урока" else "Перемена", "до урока ${i + 1}",
-                              s * 1000L - nowMs, "", day.atTime(LocalTime.ofSecondOfDay(s.toLong())), nowSec)
-                  }
-                  return State(dow - 1, -1, "Уроки закончились", "хорошего вечера", null, "✓", tomorrow, nowSec)
-              }
-          }
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on.xml')"
-          cat > 'app/src/main/res/drawable/row_on.xml' <<'FILE_END'
+          cat > 'app/src/main/res/layout/widget_tiny.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#44FFFFFF" />
-              <corners android:radius="8dp" />
-          </shape>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent" android:layout_height="match_parent"
+              android:orientation="vertical" android:gravity="center" android:padding="6dp"
+              android:id="@+id/root" android:background="@drawable/widget_bg">
+              <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                  android:textColor="#9A9AA0" android:textSize="11sp" android:singleLine="true" />
+              <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                  android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" />
+              <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                  android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" android:visibility="gone" />
+              <TextView android:id="@+id/caption" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                  android:textColor="#9A9AA0" android:textSize="10sp" android:singleLine="true" />
+          </LinearLayout>
           FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg.xml')"
-          cat > 'app/src/main/res/drawable/widget_bg.xml' <<'FILE_END'
+
+          cat > 'app/src/main/res/layout/widget_small.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:startColor="#FF2A2A30" android:endColor="#FF111114" android:angle="315" />
-              <corners android:radius="28dp" />
-              <stroke android:width="1dp" android:color="#22FFFFFF" />
-          </shape>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent" android:layout_height="match_parent"
+              android:orientation="horizontal" android:gravity="center_vertical" android:padding="8dp"
+              android:id="@+id/root" android:background="@drawable/widget_bg">
+              <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+                  android:orientation="vertical">
+                  <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                      android:textColor="#9A9AA0" android:textSize="10sp" android:paddingHorizontal="4dp" />
+                  <LinearLayout android:id="@+id/row1" android:layout_width="match_parent" android:layout_height="wrap_content"
+                          android:orientation="horizontal" android:paddingHorizontal="4dp" android:paddingVertical="1dp">
+                          <TextView android:id="@+id/t1" android:layout_width="34dp" android:layout_height="wrap_content"
+                              android:textColor="#9A9AA0" android:textSize="10sp" />
+                          <TextView android:id="@+id/s1" android:layout_width="match_parent" android:layout_height="wrap_content"
+                              android:textColor="#FFFFFF" android:textSize="13sp" android:singleLine="true" android:ellipsize="end" />
+                      </LinearLayout>
+              </LinearLayout>
+                  <LinearLayout android:layout_width="wrap_content" android:layout_height="match_parent"
+                      android:orientation="vertical" android:gravity="center_vertical|end" android:paddingStart="6dp">
+                      <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                          android:textColor="#FFFFFF" android:textSize="20sp" android:textStyle="bold" />
+                      <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                          android:textColor="#FFFFFF" android:textSize="20sp" android:textStyle="bold" android:visibility="gone" />
+                      <TextView android:id="@+id/caption" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                          android:textColor="#9A9AA0" android:textSize="10sp" />
+                  </LinearLayout>
+          </LinearLayout>
           FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/layout/widget_large.xml')"
+
+          cat > 'app/src/main/res/layout/widget_medium.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent" android:layout_height="match_parent"
+              android:orientation="vertical" android:padding="8dp"
+              android:id="@+id/root" android:background="@drawable/widget_bg">
+
+              <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                  android:orientation="horizontal" android:layout_marginBottom="2dp">
+                  <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+                      android:id="@+id/wtitle" android:text="Расписание" android:textColor="#FFFFFF" android:textSize="13sp" android:textStyle="bold" />
+                  <TextView android:id="@+id/date" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                      android:textColor="#9A9AA0" android:textSize="10sp" android:layout_gravity="bottom" />
+              </LinearLayout>
+
+              <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+                  android:orientation="horizontal">
+
+                  <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1.25"
+                      android:orientation="vertical">
+                      <LinearLayout android:id="@+id/row1" android:layout_width="match_parent" android:layout_height="wrap_content"
+                          android:orientation="horizontal" android:paddingHorizontal="4dp" android:paddingVertical="1dp">
+                          <TextView android:id="@+id/t1" android:layout_width="34dp" android:layout_height="wrap_content"
+                              android:textColor="#9A9AA0" android:textSize="10sp" />
+                          <TextView android:id="@+id/s1" android:layout_width="match_parent" android:layout_height="wrap_content"
+                              android:textColor="#FFFFFF" android:textSize="12sp" android:singleLine="true" android:ellipsize="end" />
+                      </LinearLayout>
+                      <LinearLayout android:id="@+id/row2" android:layout_width="match_parent" android:layout_height="wrap_content"
+                          android:orientation="horizontal" android:paddingHorizontal="4dp" android:paddingVertical="1dp">
+                          <TextView android:id="@+id/t2" android:layout_width="34dp" android:layout_height="wrap_content"
+                              android:textColor="#9A9AA0" android:textSize="10sp" />
+                          <TextView android:id="@+id/s2" android:layout_width="match_parent" android:layout_height="wrap_content"
+                              android:textColor="#FFFFFF" android:textSize="12sp" android:singleLine="true" android:ellipsize="end" />
+                      </LinearLayout>
+                      <LinearLayout android:id="@+id/row3" android:layout_width="match_parent" android:layout_height="wrap_content"
+                          android:orientation="horizontal" android:paddingHorizontal="4dp" android:paddingVertical="1dp">
+                          <TextView android:id="@+id/t3" android:layout_width="34dp" android:layout_height="wrap_content"
+                              android:textColor="#9A9AA0" android:textSize="10sp" />
+                          <TextView android:id="@+id/s3" android:layout_width="match_parent" android:layout_height="wrap_content"
+                              android:textColor="#FFFFFF" android:textSize="12sp" android:singleLine="true" android:ellipsize="end" />
+                      </LinearLayout>
+                  </LinearLayout>
+
+                  <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+                      android:orientation="vertical" android:gravity="center_vertical" android:paddingStart="6dp">
+                      <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                          android:textColor="#9A9AA0" android:textSize="11sp" />
+                      <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                          android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" />
+                      <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                          android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" android:visibility="gone" />
+                      <TextView android:id="@+id/caption" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                          android:textColor="#9A9AA0" android:textSize="11sp" />
+                  </LinearLayout>
+              </LinearLayout>
+          </LinearLayout>
+          FILE_END
+
           cat > 'app/src/main/res/layout/widget_large.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
@@ -604,95 +843,7 @@ jobs:
               </LinearLayout>
           </LinearLayout>
           FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/layout/widget_medium.xml')"
-          cat > 'app/src/main/res/layout/widget_medium.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-              android:layout_width="match_parent" android:layout_height="match_parent"
-              android:orientation="vertical" android:padding="8dp"
-              android:id="@+id/root" android:background="@drawable/widget_bg">
 
-              <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-                  android:orientation="horizontal" android:layout_marginBottom="2dp">
-                  <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-                      android:id="@+id/wtitle" android:text="Расписание" android:textColor="#FFFFFF" android:textSize="13sp" android:textStyle="bold" />
-                  <TextView android:id="@+id/date" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                      android:textColor="#9A9AA0" android:textSize="10sp" android:layout_gravity="bottom" />
-              </LinearLayout>
-
-              <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
-                  android:orientation="horizontal">
-
-                  <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1.25"
-                      android:orientation="vertical">
-                      <LinearLayout android:id="@+id/row1" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:orientation="horizontal" android:paddingHorizontal="4dp" android:paddingVertical="1dp">
-                          <TextView android:id="@+id/t1" android:layout_width="34dp" android:layout_height="wrap_content"
-                              android:textColor="#9A9AA0" android:textSize="10sp" />
-                          <TextView android:id="@+id/s1" android:layout_width="match_parent" android:layout_height="wrap_content"
-                              android:textColor="#FFFFFF" android:textSize="12sp" android:singleLine="true" android:ellipsize="end" />
-                      </LinearLayout>
-                      <LinearLayout android:id="@+id/row2" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:orientation="horizontal" android:paddingHorizontal="4dp" android:paddingVertical="1dp">
-                          <TextView android:id="@+id/t2" android:layout_width="34dp" android:layout_height="wrap_content"
-                              android:textColor="#9A9AA0" android:textSize="10sp" />
-                          <TextView android:id="@+id/s2" android:layout_width="match_parent" android:layout_height="wrap_content"
-                              android:textColor="#FFFFFF" android:textSize="12sp" android:singleLine="true" android:ellipsize="end" />
-                      </LinearLayout>
-                      <LinearLayout android:id="@+id/row3" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:orientation="horizontal" android:paddingHorizontal="4dp" android:paddingVertical="1dp">
-                          <TextView android:id="@+id/t3" android:layout_width="34dp" android:layout_height="wrap_content"
-                              android:textColor="#9A9AA0" android:textSize="10sp" />
-                          <TextView android:id="@+id/s3" android:layout_width="match_parent" android:layout_height="wrap_content"
-                              android:textColor="#FFFFFF" android:textSize="12sp" android:singleLine="true" android:ellipsize="end" />
-                      </LinearLayout>
-                  </LinearLayout>
-
-                  <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
-                      android:orientation="vertical" android:gravity="center_vertical" android:paddingStart="6dp">
-                      <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="11sp" />
-                      <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" />
-                      <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" android:visibility="gone" />
-                      <TextView android:id="@+id/caption" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="11sp" />
-                  </LinearLayout>
-              </LinearLayout>
-          </LinearLayout>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/layout/widget_small.xml')"
-          cat > 'app/src/main/res/layout/widget_small.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-              android:layout_width="match_parent" android:layout_height="match_parent"
-              android:orientation="horizontal" android:gravity="center_vertical" android:padding="8dp"
-              android:id="@+id/root" android:background="@drawable/widget_bg">
-              <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-                  android:orientation="vertical">
-                  <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                      android:textColor="#9A9AA0" android:textSize="10sp" android:paddingHorizontal="4dp" />
-                  <LinearLayout android:id="@+id/row1" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:orientation="horizontal" android:paddingHorizontal="4dp" android:paddingVertical="1dp">
-                          <TextView android:id="@+id/t1" android:layout_width="34dp" android:layout_height="wrap_content"
-                              android:textColor="#9A9AA0" android:textSize="10sp" />
-                          <TextView android:id="@+id/s1" android:layout_width="match_parent" android:layout_height="wrap_content"
-                              android:textColor="#FFFFFF" android:textSize="13sp" android:singleLine="true" android:ellipsize="end" />
-                      </LinearLayout>
-              </LinearLayout>
-                  <LinearLayout android:layout_width="wrap_content" android:layout_height="match_parent"
-                      android:orientation="vertical" android:gravity="center_vertical|end" android:paddingStart="6dp">
-                      <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="20sp" android:textStyle="bold" />
-                      <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="20sp" android:textStyle="bold" android:visibility="gone" />
-                      <TextView android:id="@+id/caption" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="10sp" />
-                  </LinearLayout>
-          </LinearLayout>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/layout/widget_square.xml')"
           cat > 'app/src/main/res/layout/widget_square.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
@@ -768,27 +919,95 @@ jobs:
               </LinearLayout>
           </LinearLayout>
           FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/layout/widget_tiny.xml')"
-          cat > 'app/src/main/res/layout/widget_tiny.xml' <<'FILE_END'
+
+          # --- drawables: генерируем 12 тем виджета циклом ---
+          mkdir -p app/src/main/res/drawable
+          bg1=("#2A2A30" "#0B0B0B" "#7A0F1E" "#1E3A5F" "#4B2A7A" "#F2674A" "#C2185B" "#5A3A12" "#3A4350" "#FFFFFF" "#F7EDDD" "#E8F1FA")
+          bg2=("#111114" "#000000" "#3A0610" "#0B1B33" "#1E1033" "#A82A5A" "#6A0F3A" "#2A1A06" "#1B2028" "#EDEDF2" "#E9D8BC" "#C9DDF0")
+          stroke=("#22FFFFFF" "#22FFFFFF" "#22FFFFFF" "#22FFFFFF" "#22FFFFFF" "#22FFFFFF" "#22FFFFFF" "#22FFFFFF" "#22FFFFFF" "#22000000" "#22000000" "#22000000")
+          rowsolid=("#40FFFFFF" "#40FF6B6B" "#40FFFFFF" "#407CC4FF" "#40D1B3FF" "#40FFFFFF" "#40FFFFFF" "#40FFB74D" "#40E3E8EE" "#408B0000" "#408E2A1C" "#401565C0")
+          for i in 0 1 2 3 4 5 6 7 8 9 10 11; do
+          cat > "app/src/main/res/drawable/widget_bg_$i.xml" <<EOF
           <?xml version="1.0" encoding="utf-8"?>
-          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-              android:layout_width="match_parent" android:layout_height="match_parent"
-              android:orientation="vertical" android:gravity="center" android:padding="6dp"
-              android:id="@+id/root" android:background="@drawable/widget_bg">
-              <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                  android:textColor="#9A9AA0" android:textSize="11sp" android:singleLine="true" />
-              <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                  android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" />
-              <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                  android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" android:visibility="gone" />
-              <TextView android:id="@+id/caption" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                  android:textColor="#9A9AA0" android:textSize="10sp" android:singleLine="true" />
-          </LinearLayout>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="${bg1[$i]}" android:endColor="${bg2[$i]}" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="${stroke[$i]}" />
+          </shape>
+EOF
+          cat > "app/src/main/res/drawable/row_on_$i.xml" <<EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="${rowsolid[$i]}" />
+              <corners android:radius="8dp" />
+          </shape>
+EOF
+          done
+
+          cat > 'app/src/main/res/drawable/widget_bg.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#FF2A2A30" android:endColor="#FF111114" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22FFFFFF" />
+          </shape>
           FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/values/strings.xml')"
+
+          cat > 'app/src/main/res/drawable/row_on.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#44FFFFFF" />
+              <corners android:radius="8dp" />
+          </shape>
+          FILE_END
+
+          # --- иконка: тёмно-красная книга на чёрном фоне ---
+          cat > 'app/src/main/res/drawable/ic_launcher_bg.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#FF000000" />
+          </shape>
+          FILE_END
+
+          cat > 'app/src/main/res/drawable/ic_launcher_fg.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <!-- обложка (тёмно-красная) -->
+              <path android:fillColor="#8B0000" android:pathData="M30,24 L80,24 Q82,24 82,26 L82,82 Q82,84 80,84 L30,84 Q28,84 28,82 L28,26 Q28,24 30,24 Z"/>
+              <!-- страницы (кремовые, справа) -->
+              <path android:fillColor="#FFE9D6" android:pathData="M78,26 L80,26 Q81,26 81,27 L81,81 Q81,82 80,82 L78,82 Z"/>
+              <!-- корешок (яркий акцент) -->
+              <path android:fillColor="#C62828" android:pathData="M30,24 L36,24 L36,84 L30,84 Q28,84 28,82 L28,26 Q28,24 30,24 Z"/>
+              <!-- закладка -->
+              <path android:fillColor="#E53935" android:pathData="M68,24 L76,24 L76,48 L72,44 L68,48 Z"/>
+              <!-- надписи на обложке -->
+              <path android:fillColor="#FFCDD2" android:pathData="M44,52 L68,52 L68,56 L44,56 Z"/>
+              <path android:fillColor="#EF9A9A" android:pathData="M44,62 L62,62 L62,65 L44,65 Z"/>
+          </vector>
+          FILE_END
+
+          mkdir -p app/src/main/res/mipmap-anydpi-v26
+          cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_launcher_bg" />
+              <foreground android:drawable="@drawable/ic_launcher_fg" />
+          </adaptive-icon>
+          FILE_END
+          cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_launcher_bg" />
+              <foreground android:drawable="@drawable/ic_launcher_fg" />
+          </adaptive-icon>
+          FILE_END
+
+          # --- strings ---
           cat > 'app/src/main/res/values/strings.xml' <<'FILE_END'
           <resources>
-              <string name="app_name">Расписание 9А</string>
+              <string name="app_name">Расписание</string>
               <string name="w_tiny">Расписание: таймер</string>
               <string name="w_small">Расписание: урок</string>
               <string name="w_medium">Расписание: 3 урока</string>
@@ -796,89 +1015,72 @@ jobs:
               <string name="w_square">Расписание: 2×2</string>
           </resources>
           FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/xml/widget_info_large.xml')"
-          cat > 'app/src/main/res/xml/widget_info_large.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-              android:minWidth="250dp"
-              android:minHeight="170dp"
-              android:targetCellWidth="4"
-              android:targetCellHeight="3"
-              android:minResizeWidth="250dp"
-              android:minResizeHeight="170dp"
-              android:resizeMode="horizontal|vertical"
-              android:updatePeriodMillis="1800000"
-              android:initialLayout="@layout/widget_large"
-              android:widgetCategory="home_screen" />
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/xml/widget_info_medium.xml')"
-          cat > 'app/src/main/res/xml/widget_info_medium.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-              android:minWidth="180dp"
-              android:minHeight="70dp"
-              android:targetCellWidth="4"
-              android:targetCellHeight="2"
-              android:minResizeWidth="180dp"
-              android:minResizeHeight="70dp"
-              android:resizeMode="horizontal|vertical"
-              android:updatePeriodMillis="1800000"
-              android:initialLayout="@layout/widget_medium"
-              android:widgetCategory="home_screen" />
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/xml/widget_info_small.xml')"
-          cat > 'app/src/main/res/xml/widget_info_small.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-              android:minWidth="180dp"
-              android:minHeight="40dp"
-              android:targetCellWidth="3"
-              android:targetCellHeight="1"
-              android:minResizeWidth="180dp"
-              android:minResizeHeight="40dp"
-              android:resizeMode="horizontal|vertical"
-              android:updatePeriodMillis="1800000"
-              android:initialLayout="@layout/widget_small"
-              android:widgetCategory="home_screen" />
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/xml/widget_info_square.xml')"
-          cat > 'app/src/main/res/xml/widget_info_square.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-              android:minWidth="110dp"
-              android:minHeight="110dp"
-              android:targetCellWidth="2"
-              android:targetCellHeight="2"
-              android:minResizeWidth="110dp"
-              android:minResizeHeight="110dp"
-              android:resizeMode="horizontal|vertical"
-              android:updatePeriodMillis="1800000"
-              android:initialLayout="@layout/widget_square"
-              android:widgetCategory="home_screen" />
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/xml/widget_info_tiny.xml')"
+
+          # --- widget info ---
           cat > 'app/src/main/res/xml/widget_info_tiny.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
           <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-              android:minWidth="100dp"
-              android:minHeight="40dp"
-              android:targetCellWidth="2"
-              android:targetCellHeight="1"
-              android:minResizeWidth="100dp"
-              android:minResizeHeight="40dp"
+              android:minWidth="100dp" android:minHeight="40dp"
+              android:targetCellWidth="2" android:targetCellHeight="1"
+              android:minResizeWidth="100dp" android:minResizeHeight="40dp"
               android:resizeMode="horizontal|vertical"
               android:updatePeriodMillis="1800000"
               android:initialLayout="@layout/widget_tiny"
               android:widgetCategory="home_screen" />
           FILE_END
-          mkdir -p "$(dirname 'app/src/main/assets/index.html')"
+          cat > 'app/src/main/res/xml/widget_info_small.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:minWidth="180dp" android:minHeight="40dp"
+              android:targetCellWidth="3" android:targetCellHeight="1"
+              android:minResizeWidth="180dp" android:minResizeHeight="40dp"
+              android:resizeMode="horizontal|vertical"
+              android:updatePeriodMillis="1800000"
+              android:initialLayout="@layout/widget_small"
+              android:widgetCategory="home_screen" />
+          FILE_END
+          cat > 'app/src/main/res/xml/widget_info_medium.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:minWidth="180dp" android:minHeight="70dp"
+              android:targetCellWidth="4" android:targetCellHeight="2"
+              android:minResizeWidth="180dp" android:minResizeHeight="70dp"
+              android:resizeMode="horizontal|vertical"
+              android:updatePeriodMillis="1800000"
+              android:initialLayout="@layout/widget_medium"
+              android:widgetCategory="home_screen" />
+          FILE_END
+          cat > 'app/src/main/res/xml/widget_info_large.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:minWidth="250dp" android:minHeight="170dp"
+              android:targetCellWidth="4" android:targetCellHeight="3"
+              android:minResizeWidth="250dp" android:minResizeHeight="170dp"
+              android:resizeMode="horizontal|vertical"
+              android:updatePeriodMillis="1800000"
+              android:initialLayout="@layout/widget_large"
+              android:widgetCategory="home_screen" />
+          FILE_END
+          cat > 'app/src/main/res/xml/widget_info_square.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:minWidth="110dp" android:minHeight="110dp"
+              android:targetCellWidth="2" android:targetCellHeight="2"
+              android:minResizeWidth="110dp" android:minResizeHeight="110dp"
+              android:resizeMode="horizontal|vertical"
+              android:updatePeriodMillis="1800000"
+              android:initialLayout="@layout/widget_square"
+              android:widgetCategory="home_screen" />
+          FILE_END
+
+          mkdir -p app/src/main/assets
           cat > 'app/src/main/assets/index.html' <<'FILE_END'
           <!DOCTYPE html>
           <html lang="ru">
           <head>
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-          <title>Расписание 9А</title>
+          <title>Расписание</title>
           <style>
           :root{--bg:#FBF1F1;--card:#FFFFFF;--text:#7F0000;--muted:#A65A5A;--accent:#8B0000;--on:#FFFFFF;--line:#EBD5D5;--shadow:0 3px 12px rgba(90,0,0,.09)}
           *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -886,6 +1088,7 @@ jobs:
           html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,'Roboto',sans-serif}
           body{display:flex;flex-direction:column}
           button{font-family:inherit}
+          input,label{font-family:inherit}
           .ready *{transition:background-color .5s ease,color .5s ease,border-color .5s ease,box-shadow .5s ease,fill .5s ease,stroke .5s ease,opacity .4s ease}
 
           #top{display:flex;align-items:center;gap:14px;padding:14px 18px 6px}
@@ -919,7 +1122,6 @@ jobs:
           .card.now .rem{display:block}
           .time{text-align:right;font-size:.8rem;color:var(--muted);line-height:1.4;font-variant-numeric:tabular-nums;flex:none}
 
-          /* ---------- настройки ---------- */
           #settings{position:fixed;left:0;top:0;right:0;bottom:0;z-index:6;background:var(--bg);display:flex;flex-direction:column;transform:translateX(-102%);box-shadow:8px 0 30px rgba(0,0,0,.3)}
           .ready #settings{transition:transform .42s cubic-bezier(.2,.8,.2,1),background-color .5s ease}
           #settings.show{transform:none}
@@ -953,6 +1155,21 @@ jobs:
           .wp-right{flex:1;padding-left:4px}
           .wp-right .l,.wp-right .c{font-size:.72rem}
           .wp-right .tm{font-size:1.7rem;font-weight:800;line-height:1.1}
+
+          .wheel-box{display:flex;flex-direction:column;align-items:center;gap:10px;margin-top:8px}
+          .wheel-c{border-radius:50%;touch-action:none;cursor:crosshair;width:180px;height:180px;border:2px solid var(--line)}
+          .wheel-v{width:100%;max-width:200px;accent-color:var(--accent)}
+          .wheel-row{display:flex;gap:10px;align-items:center;width:100%}
+          .wheel-prev{width:44px;height:44px;flex:none;border-radius:50%;border:2px solid var(--line)}
+          .wheel-hex{flex:1;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-family:monospace;font-size:.9rem;text-transform:uppercase}
+          .color-row{display:flex;gap:10px;margin-top:10px}
+          .color-row label{flex:1;display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-size:.85rem;font-weight:600}
+          .color-row input[type=color]{width:32px;height:32px;padding:0;border:0;border-radius:8px;background:none}
+
+          .lesson-row,.bell-row{display:flex;gap:6px;margin-bottom:6px;align-items:center}
+          .lesson-row input[type=text]{flex:1;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-family:inherit;font-size:.9rem}
+          .bell-row input[type=time]{flex:1;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-family:inherit;font-size:.9rem}
+          .row-del{width:40px;height:40px;flex:none;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-size:1rem}
           </style>
           </head>
           <body>
@@ -962,7 +1179,7 @@ jobs:
             </button>
             <div>
               <div class="eyebrow" id="date"></div>
-              <div class="title">Расписание 9А</div>
+              <div class="title">Расписание</div>
             </div>
           </header>
           <nav id="chips"></nav>
@@ -978,9 +1195,10 @@ jobs:
             <div class="seg tabs" id="tabs">
               <button data-t="app">Приложение</button>
               <button data-t="widget">Виджет</button>
+              <button data-t="schedule">Расписание</button>
             </div>
             <div class="panes">
-              <div class="spane" id="pane-app">
+              <div class="spane show" id="pane-app">
                 <div class="group">
                   <h2>Режим</h2>
                   <div class="seg" id="seg">
@@ -993,6 +1211,20 @@ jobs:
                 <div class="group">
                   <h2>Тема приложения</h2>
                   <div class="swatches" id="sw"></div>
+                  <div id="customAppBox" style="display:none">
+                    <div class="wheel-box">
+                      <canvas class="wheel-c" id="wheelApp" width="180" height="180"></canvas>
+                      <input type="range" class="wheel-v" id="vApp" min="0" max="100" value="100">
+                      <div class="wheel-row">
+                        <div class="wheel-prev" id="prevApp"></div>
+                        <input type="text" class="wheel-hex" id="hexApp" maxlength="7" value="#8B0000">
+                      </div>
+                    </div>
+                    <div class="color-row">
+                      <label>Фон <input type="color" id="appBg" value="#FBF1F1"></label>
+                      <label>Текст <input type="color" id="appText" value="#7F0000"></label>
+                    </div>
+                  </div>
                 </div>
                 <div class="group">
                   <h2>Размер текста</h2>
@@ -1026,8 +1258,45 @@ jobs:
                 <div class="group">
                   <h2>Тема виджета</h2>
                   <div class="swatches" id="wsw"></div>
+                  <div id="customWBox" style="display:none">
+                    <div class="wheel-box">
+                      <canvas class="wheel-c" id="wheelW" width="180" height="180"></canvas>
+                      <input type="range" class="wheel-v" id="vW" min="0" max="100" value="100">
+                      <div class="wheel-row">
+                        <div class="wheel-prev" id="prevW"></div>
+                        <input type="text" class="wheel-hex" id="hexW" maxlength="7" value="#FFFFFF">
+                      </div>
+                    </div>
+                    <div class="color-row">
+                      <label>Фон <input type="color" id="wBg" value="#2A2A30"></label>
+                      <label>Текст <input type="color" id="wText" value="#FFFFFF"></label>
+                    </div>
+                  </div>
                   <div class="hint">Применяется к виджетам на рабочем столе сразу после выбора.</div>
                 </div>
+              </div>
+              <div class="spane" id="pane-schedule">
+                <div class="group">
+                  <h2>День</h2>
+                  <div class="seg" id="scheduleDaySeg">
+                    <button data-d="0">Пн</button>
+                    <button data-d="1">Вт</button>
+                    <button data-d="2">Ср</button>
+                    <button data-d="3">Чт</button>
+                    <button data-d="4">Пт</button>
+                  </div>
+                </div>
+                <div class="group">
+                  <h2>Уроки</h2>
+                  <div id="lessonList"></div>
+                  <button class="row-btn" id="addLessonBtn" style="margin-top:8px">+ Урок</button>
+                </div>
+                <div class="group">
+                  <h2>Звонки (общие для всех дней)</h2>
+                  <div id="bellList"></div>
+                  <button class="row-btn" id="addBellBtn" style="margin-top:8px">+ Звонок</button>
+                </div>
+                <button class="row-btn" id="saveScheduleBtn" style="background:var(--accent);color:var(--on);border:0">💾 Сохранить расписание</button>
               </div>
             </div>
           </div>
@@ -1057,451 +1326,407 @@ jobs:
 
           function $(id){return document.getElementById(id);}
           function each(sel,fn){[].forEach.call(document.querySelectorAll(sel),fn);}
-          function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
-          function hm(s){var h=Math.floor(s/3600),m=Math.floor(s%3600/60);return (h<10?'0':'')+h+':'+(m<10?'0':'')+m;}
+          function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+          function hm(s){s=Math.max(0,s|0);var h=Math.floor(s/3600),m=Math.floor(s%3600/60);return (h<10?'0':'')+h+':'+(m<10?'0':'')+m;}
           function plural(n){return n==1?'урок':(n<5?'урока':'уроков');}
           function isDark(){return DATA.m==='dark'||(DATA.m==='auto'&&DATA.sys);}
 
-          /* ---------- тема приложения ---------- */
-          function paintApp(d){
-            each('#seg button',function(b){b.classList.toggle('on',b.getAttribute('data-m')===DATA.m);});
-            each('#fsseg button',function(b){b.classList.toggle('on',b.getAttribute('data-f')===DATA.fs);});
-            each('#sw .sw',function(b){
-              var p=b.getAttribute('data-p'),c=THEMES[p][d?'d':'l'];
-              b.classList.toggle('on',p===DATA.p);
-              var i=b.querySelector('i');
-              i.style.background=c.bg;
-              i.firstChild.style.background=c.accent;
-            });
-          }
-          function applyTheme(){
-            var d=isDark(),t=THEMES[DATA.p][d?'d':'l'],r=document.documentElement.style;
-            for(var k in t){r.setProperty('--'+k,t[k]);}
-            r.setProperty('--shadow','0 3px 12px '+(d?'rgba(0,0,0,.4)':'rgba(90,0,0,.09)'));
-            r.setProperty('color-scheme',d?'dark':'light');
-            r.fontSize=(16*FS[DATA.fs])+'px';
-            paintApp(d);
-            if(window.Android){Android.chrome(t.bg,d);}
-          }
-          function saveApp(){if(window.Android){Android.save(DATA.p,DATA.m,DATA.fs);}}
+          /* --- утилиты цвета --- */
+          function rgb2hex(r,g,b){return '#'+[r,g,b].map(function(x){return ('0'+x.toString(16)).slice(-2);}).join('').toUpperCase();}
+          function hex2rgb(h){h=h.replace('#','');return [parseInt(h.substr(0,2),16),parseInt(h.substr(2,2),16),parseInt(h.substr(4,2),16)];}
+          function mixColor(a,b,f){var A=hex2rgb(a),B=hex2rgb(b);return rgb2hex(Math.round(A[0]*(1-f)+B[0]*f),Math.round(A[1]*(1-f)+B[1]*f),Math.round(A[2]*(1-f)+B[2]*f));}
+          function darkenColor(c,f){var r=hex2rgb(c);return rgb2hex(Math.round(r[0]*f),Math.round(r[1]*f),Math.round(r[2]*f));}
+          function luminance(c){var r=hex2rgb(c);return 0.299*r[0]+0.587*r[1]+0.114*r[2];}
+          function hsv2rgb(h,s,v){var c=v*s,x=c*(1-Math.abs((h/60)%2-1)),m=v-c,r=0,g=0,b=0;if(h<60){r=c;g=x;}else if(h<120){r=x;g=c;}else if(h<180){g=c;b=x;}else if(h<240){g=x;b=c;}else if(h<300){r=x;b=c;}else{r=c;b=x;}return [Math.round((r+m)*255),Math.round((g+m)*255),Math.round((b+m)*255)];}
+          function rgb2hsv(r,g,b){r/=255;g/=255;b/=255;var mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn,h=0;if(d!==0){if(mx===r)h=((g-b)/d)%6;else if(mx===g)h=(b-r)/d+2;else h=(r-g)/d+4;h*=60;if(h<0)h+=360;}return [h,mx===0?0:d/mx,mx];}
 
-          /* ---------- тема виджета ---------- */
-          var nowDate=new Date();
-          var nowDow=(nowDate.getDay()+6)%7; /* 0 = понедельник */
-          var dayIdx=Math.min(nowDow,4);
+          /* --- кастомные цвета --- */
+          var appAccent = '#8B0000', appBgColor = '#FBF1F1', appTextColor = '#7F0000';
+          var wAccent = '#FFFFFF', wBgColor = '#2A2A30', wTextColor = '#FFFFFF';
+          if (DATA.appCustom) { try { appAccent = DATA.appCustom.accent || appAccent; appBgColor = DATA.appCustom.bg || appBgColor; appTextColor = DATA.appCustom.text || appTextColor; } catch(e){} }
+          if (DATA.wCustom) { try { wAccent = DATA.wCustom.accent || wAccent; wBgColor = DATA.wCustom.bg || wBgColor; wTextColor = DATA.wCustom.text || wTextColor; } catch(e){} }
 
-          function paintWidget(){
-            var t=DATA.wthemes[DATA.w],p=$('wprev');
-            p.style.background='linear-gradient(135deg,'+t.bg1+','+t.bg2+')';
-            p.style.borderColor=t.l?'rgba(0,0,0,.14)':'rgba(255,255,255,.14)';
-            p.style.color=t.text;
-            each('#wprev .wp-m',function(e){e.style.color=t.muted;});
-            each('#wprev .wp-a',function(e){e.style.color=t.acc;});
-            each('#wprev .wp-row',function(e){e.style.background=e.getAttribute('data-on')?t.acc+'40':'transparent';e.style.color=e.getAttribute('data-on')?t.acc:t.text;});
-            each('#wsw .sw',function(b){
-              var k=+b.getAttribute('data-w'),w=DATA.wthemes[k];
-              b.classList.toggle('on',k===DATA.w);
-              var i=b.querySelector('i');
-              i.style.background='linear-gradient(135deg,'+w.bg1+','+w.bg2+')';
-              i.firstChild.style.background=w.acc;
-            });
+          function saveAppCustom() {
+            if (!window.Android) return;
+            var c = {
+              bg: appBgColor, accent: appAccent, text: appTextColor,
+              card: mixColor(appBgColor,'#FFFFFF',0.06),
+              muted: mixColor(appTextColor, appBgColor, 0.5),
+              on: luminance(appAccent) > 140 ? '#000000' : '#FFFFFF',
+              line: mixColor(appTextColor, appBgColor, 0.15)
+            };
+            Android.saveAppCustom(JSON.stringify(c));
+            DATA.appCustom = c;
           }
-          (function buildPreview(){
-            var L=DATA.lessons[dayIdx],h='';
-            for(var i=0;i<3&&i<L.length;i++){
-              h+='<div class="wp-row"'+(i===1?' data-on="1"':'')+'><span class="t wp-m">'+hm(DATA.bells[i][0])+'</span><span>'+esc(L[i])+'</span></div>';
+          function saveWidgetCustom() {
+            if (!window.Android) return;
+            var c = { bg: wBgColor, text: wTextColor, accent: wAccent };
+            Android.saveWidgetCustom(JSON.stringify(c));
+            DATA.wCustom = c;
+          }
+          function getAppTheme(d) {
+            if (DATA.p === 'custom' && DATA.appCustom) return DATA.appCustom;
+            return THEMES[DATA.p] ? THEMES[DATA.p][d?'d':'l'] : THEMES.bordo[d?'d':'l'];
+          }
+          function getWidgetTheme() {
+            if (DATA.w === 12 && DATA.wCustom) {
+              var c = DATA.wCustom;
+              return { n:'Своя', bg1:c.bg, bg2:darkenColor(c.bg,0.5), text:c.text,
+                       muted:mixColor(c.text,c.bg,0.5), acc:c.accent, l:luminance(c.bg)>140 };
             }
-            $('wprows').innerHTML=h;
-            $('wpdate').textContent=DATA.days[dayIdx]+', '+nowDate.getDate()+' '+MONTHS[nowDate.getMonth()];
+            return DATA.wthemes[DATA.w] || DATA.wthemes[0];
+          }
+
+          /* --- color wheel --- */
+          function makeWheel(canvas, vSlider, preview, hexInput, initialHex, onChange) {
+            var size = canvas.width, cx = size/2, cy = size/2, r = size/2 - 2;
+            var ctx = canvas.getContext('2d');
+            var h=0, s=1, v=1;
+            function setFromHex(hex) {
+              var rgb = hex2rgb(hex), hsv = rgb2hsv(rgb[0],rgb[1],rgb[2]);
+              h = hsv[0]; s = hsv[1]; v = hsv[2]; vSlider.value = v*100;
+            }
+            function currentHex() { var rgb = hsv2rgb(h,s,v); return rgb2hex(rgb[0],rgb[1],rgb[2]); }
+            function draw() {
+              var img = ctx.createImageData(size,size);
+              for (var y=0;y<size;y++) for (var x=0;x<size;x++) {
+                var dx=x-cx, dy=y-cy, dist=Math.sqrt(dx*dx+dy*dy), idx=(y*size+x)*4;
+                if (dist > r) { img.data[idx+3]=0; continue; }
+                var hue=(Math.atan2(dy,dx)*180/Math.PI+360)%360;
+                var sat=dist/r, c=hsv2rgb(hue,sat,1);
+                img.data[idx]=c[0]; img.data[idx+1]=c[1]; img.data[idx+2]=c[2]; img.data[idx+3]=255;
+              }
+              ctx.putImageData(img,0,0);
+              var ang=h*Math.PI/180, d=s*r, px=cx+Math.cos(ang)*d, py=cy+Math.sin(ang)*d;
+              ctx.beginPath(); ctx.arc(px,py,8,0,Math.PI*2);
+              ctx.strokeStyle = v>0.5?'#000':'#fff'; ctx.lineWidth=2; ctx.stroke();
+              ctx.beginPath(); ctx.arc(px,py,5,0,Math.PI*2);
+              ctx.strokeStyle = v>0.5?'#fff':'#000'; ctx.lineWidth=1.5; ctx.stroke();
+            }
+            function update() {
+              var hex = currentHex();
+              preview.style.background = hex;
+              hexInput.value = hex;
+              onChange(hex);
+            }
+            function fromHSV() { update(); draw(); }
+            canvas.addEventListener('click', function(e) {
+              var rect=canvas.getBoundingClientRect();
+              var x=(e.clientX-rect.left)*size/rect.width, y=(e.clientY-rect.top)*size/rect.height;
+              var dx=x-cx, dy=y-cy, dist=Math.sqrt(dx*dx+dy*dy);
+              if (dist > r) return;
+              h=(Math.atan2(dy,dx)*180/Math.PI+360)%360; s=Math.min(1,dist/r); fromHSV();
+            });
+            vSlider.addEventListener('input', function(){ v=+vSlider.value/100; fromHSV(); });
+            hexInput.addEventListener('change', function(){
+              var hx=hexInput.value.trim();
+              if (/^#[0-9a-fA-F]{6}$/.test(hx)) { setFromHex(hx); draw(); onChange(currentHex()); }
+            });
+            setFromHex(initialHex); draw(); update();
+          }
+
+          /* --- тема приложения --- */
+          function paintApp(d) {
+            each('#seg button', function(b){ b.classList.toggle('on', b.getAttribute('data-m')===DATA.m); });
+            each('#fsseg button', function(b){ b.classList.toggle('on', b.getAttribute('data-f')===DATA.fs); });
+            each('#sw .sw', function(b) {
+              var p = b.getAttribute('data-p');
+              b.classList.toggle('on', p===DATA.p);
+              var i = b.querySelector('i');
+              if (p === 'custom' && DATA.appCustom) {
+                i.style.background = DATA.appCustom.bg;
+                i.firstChild.style.background = DATA.appCustom.accent;
+              } else if (THEMES[p]) {
+                var c = THEMES[p][d?'d':'l'];
+                i.style.background = c.bg;
+                i.firstChild.style.background = c.accent;
+              }
+            });
+            $('customAppBox').style.display = DATA.p === 'custom' ? 'block' : 'none';
+          }
+          function applyTheme() {
+            var d = isDark(), t = getAppTheme(d), r = document.documentElement.style;
+            for (var k in t) { r.setProperty('--'+k, t[k]); }
+            r.setProperty('--shadow', '0 3px 12px ' + (d?'rgba(0,0,0,.4)':'rgba(90,0,0,.09)'));
+            r.setProperty('color-scheme', d?'dark':'light');
+            r.fontSize = (16*FS[DATA.fs])+'px';
+            paintApp(d);
+            if (window.Android) { Android.chrome(t.bg, d); }
+          }
+          function saveApp(){ if (window.Android) Android.save(DATA.p, DATA.m, DATA.fs); }
+
+          /* --- тема виджета --- */
+          var nowDate = new Date();
+          var nowDow = (nowDate.getDay()+6)%7;
+          var dayIdx = Math.min(nowDow, 4);
+
+          function paintWidget() {
+            var t = getWidgetTheme(), p = $('wprev');
+            p.style.background = 'linear-gradient(135deg,'+t.bg1+','+t.bg2+')';
+            p.style.borderColor = t.l ? 'rgba(0,0,0,.14)' : 'rgba(255,255,255,.14)';
+            p.style.color = t.text;
+            each('#wprev .wp-m', function(e){ e.style.color = t.muted; });
+            each('#wprev .wp-a', function(e){ e.style.color = t.acc; });
+            each('#wprev .wp-row', function(e) {
+              e.style.background = e.getAttribute('data-on') ? t.acc+'40' : 'transparent';
+              e.style.color = e.getAttribute('data-on') ? t.acc : t.text;
+            });
+            each('#wsw .sw', function(b) {
+              var k = +b.getAttribute('data-w');
+              b.classList.toggle('on', k === DATA.w);
+              var i = b.querySelector('i');
+              if (k === 12 && DATA.wCustom) {
+                i.style.background = 'linear-gradient(135deg,'+DATA.wCustom.bg+','+darkenColor(DATA.wCustom.bg,0.5)+')';
+                i.firstChild.style.background = DATA.wCustom.accent;
+              } else if (DATA.wthemes[k]) {
+                var w = DATA.wthemes[k];
+                i.style.background = 'linear-gradient(135deg,'+w.bg1+','+w.bg2+')';
+                i.firstChild.style.background = w.acc;
+              }
+            });
+            $('customWBox').style.display = DATA.w === 12 ? 'block' : 'none';
+          }
+
+          // предпросмотр
+          (function buildPreview(){
+            var L = DATA.lessons[dayIdx] || [];
+            var h = '';
+            for (var i=0;i<3&&i<L.length;i++) {
+              var b = DATA.bells[i]; if (!b) continue;
+              h += '<div class="wp-row"'+(i===1?' data-on="1"':'')+'><span class="t wp-m">'+hm(b[0])+'</span><span>'+esc(L[i])+'</span></div>';
+            }
+            $('wprows').innerHTML = h;
+            $('wpdate').textContent = DATA.days[dayIdx]+', '+nowDate.getDate()+' '+MONTHS[nowDate.getMonth()];
           })();
 
-          /* ---------- настройки ---------- */
-          var setEl=$('settings');
-          function openSettings(){setEl.classList.add('show');}
-          function closeSettings(){var was=setEl.classList.contains('show');setEl.classList.remove('show');return was;}
-          $('settingsBtn').onclick=openSettings;
-          $('backBtn').onclick=closeSettings;
-          $('alarmBtn').onclick=function(){if(window.Android){Android.requestExact();}};
+          /* --- настройки --- */
+          var setEl = $('settings');
+          function openSettings(){ setEl.classList.add('show'); }
+          function closeSettings(){ var was = setEl.classList.contains('show'); setEl.classList.remove('show'); return was; }
+          $('settingsBtn').onclick = openSettings;
+          $('backBtn').onclick = closeSettings;
+          $('alarmBtn').onclick = function(){ if (window.Android) Android.requestExact(); };
 
-          function showTab(t){
-            each('#tabs button',function(b){b.classList.toggle('on',b.getAttribute('data-t')===t);});
-            $('pane-app').classList.toggle('show',t==='app');
-            $('pane-widget').classList.toggle('show',t==='widget');
+          function showTab(t) {
+            each('#tabs button', function(b){ b.classList.toggle('on', b.getAttribute('data-t')===t); });
+            $('pane-app').classList.toggle('show', t==='app');
+            $('pane-widget').classList.toggle('show', t==='widget');
+            $('pane-schedule').classList.toggle('show', t==='schedule');
           }
-          each('#tabs button',function(b){b.onclick=function(){showTab(b.getAttribute('data-t'));};});
+          each('#tabs button', function(b){ b.onclick = function(){ showTab(b.getAttribute('data-t')); }; });
           showTab('app');
 
-          each('#seg button',function(b){b.onclick=function(){DATA.m=b.getAttribute('data-m');applyTheme();saveApp();};});
-          each('#fsseg button',function(b){b.onclick=function(){DATA.fs=b.getAttribute('data-f');applyTheme();saveApp();};});
+          each('#seg button', function(b){ b.onclick = function(){ DATA.m = b.getAttribute('data-m'); applyTheme(); saveApp(); }; });
+          each('#fsseg button', function(b){ b.onclick = function(){ DATA.fs = b.getAttribute('data-f'); applyTheme(); saveApp(); }; });
 
-          var sh='';
-          KEYS.forEach(function(k){sh+='<button class="sw" data-p="'+k+'"><i><b></b></i>'+THEMES[k].name+'</button>';});
-          $('sw').innerHTML=sh;
-          each('#sw .sw',function(b){b.onclick=function(){DATA.p=b.getAttribute('data-p');applyTheme();saveApp();};});
-
-          var wh='';
-          DATA.wthemes.forEach(function(w,k){wh+='<button class="sw" data-w="'+k+'"><i><b></b></i>'+esc(w.n)+'</button>';});
-          $('wsw').innerHTML=wh;
-          each('#wsw .sw',function(b){b.onclick=function(){DATA.w=+b.getAttribute('data-w');paintWidget();if(window.Android){Android.saveWidget(DATA.w);}};});
-
-          /* ---------- дни и уроки ---------- */
-          $('date').textContent=DATA.days[nowDow]+', '+nowDate.getDate()+' '+MONTHS[nowDate.getMonth()];
-          var pager=$('pager'),chipsEl=$('chips');
-          var html='',ch='';
-          for(var d=0;d<5;d++){
-            var L=DATA.lessons[d];
-            html+='<section class="day"><div class="dayhead"><div class="dname">'+esc(DATA.days[d])+'</div><div class="dsub">'+L.length+' '+plural(L.length)+' · '+hm(DATA.bells[0][0])+'–'+hm(DATA.bells[L.length-1][1])+'</div></div>';
-            for(var i=0;i<L.length;i++){
-              var b=DATA.bells[i];
-              html+='<div class="card" style="--i:'+i+'" data-d="'+d+'" data-i="'+i+'"><div class="num">'+(i+1)+'</div><div class="mid"><div class="subj">'+esc(L[i])+'</div><div class="rem"></div></div><div class="time">'+hm(b[0])+'<br>'+hm(b[1])+'</div></div>';
-            }
-            html+='</section>';
-            ch+='<button class="chip'+(d===nowDow?' today':'')+'" data-d="'+d+'">'+SHORT[d]+'</button>';
-          }
-          pager.innerHTML=html;
-          chipsEl.innerHTML=ch;
-          var chipList=[].slice.call(chipsEl.children);
-          chipList.forEach(function(c){
-            c.onclick=function(){var d=+c.getAttribute('data-d');pager.scrollTo({left:d*pager.clientWidth,behavior:'smooth'});};
+          // свайпы тем приложения
+          var sh = '';
+          KEYS.forEach(function(k){ sh += '<button class="sw" data-p="'+k+'"><i><b></b></i>'+THEMES[k].name+'</button>'; });
+          sh += '<button class="sw" data-p="custom"><i><b></b></i>Своя</button>';
+          $('sw').innerHTML = sh;
+          each('#sw .sw', function(b){
+            b.onclick = function(){
+              DATA.p = b.getAttribute('data-p');
+              applyTheme();
+              saveApp();
+            };
           });
-          var cur=-1;
-          function sync(){
-            var i=Math.round(pager.scrollLeft/Math.max(1,pager.clientWidth));
-            if(i!==cur){cur=i;chipList.forEach(function(c,k){c.classList.toggle('on',k===i);});}
-          }
-          pager.addEventListener('scroll',sync,{passive:true});
-          function goStart(){pager.scrollLeft=dayIdx*pager.clientWidth;sync();}
-          goStart();
-          window.addEventListener('load',goStart);
 
-          function markNow(){
-            var n=new Date(),sec=n.getHours()*3600+n.getMinutes()*60+n.getSeconds(),wd=nowDow<5;
-            each('.card',function(c){
-              var d=+c.getAttribute('data-d'),i=+c.getAttribute('data-i'),b=DATA.bells[i],on=false,past=false,rem='';
-              if(wd&&d===nowDow){
-                if(sec>=b[0]&&sec<b[1]){on=true;rem='до звонка '+Math.ceil((b[1]-sec)/60)+' мин';}
-                else if(sec>=b[1]){past=true;}
+          // свайпы тем виджета
+          var wh = '';
+          DATA.wthemes.forEach(function(w,k){ wh += '<button class="sw" data-w="'+k+'"><i><b></b></i>'+esc(w.n)+'</button>'; });
+          wh += '<button class="sw" data-w="12"><i><b></b></i>Своя</button>';
+          $('wsw').innerHTML = wh;
+          each('#wsw .sw', function(b){
+            b.onclick = function(){
+              DATA.w = +b.getAttribute('data-w');
+              paintWidget();
+              if (window.Android) Android.saveWidget(DATA.w);
+            };
+          });
+
+          // колёса
+          $('appBg').value = appBgColor;
+          $('appText').value = appTextColor;
+          $('hexApp').value = appAccent.toUpperCase();
+          $('wBg').value = wBgColor;
+          $('wText').value = wTextColor;
+          $('hexW').value = wAccent.toUpperCase();
+
+          makeWheel($('wheelApp'), $('vApp'), $('prevApp'), $('hexApp'), appAccent, function(hex){
+            appAccent = hex;
+            saveAppCustom();
+            if (DATA.p === 'custom') applyTheme();
+          });
+          makeWheel($('wheelW'), $('vW'), $('prevW'), $('hexW'), wAccent, function(hex){
+            wAccent = hex;
+            saveWidgetCustom();
+            if (DATA.w === 12) paintWidget();
+          });
+          $('appBg').onchange = function(){ appBgColor = $('appBg').value; saveAppCustom(); if (DATA.p === 'custom') applyTheme(); };
+          $('appText').onchange = function(){ appTextColor = $('appText').value; saveAppCustom(); if (DATA.p === 'custom') applyTheme(); };
+          $('wBg').onchange = function(){ wBgColor = $('wBg').value; saveWidgetCustom(); if (DATA.w === 12) paintWidget(); };
+          $('wText').onchange = function(){ wTextColor = $('wText').value; saveWidgetCustom(); if (DATA.w === 12) paintWidget(); };
+
+          /* --- редактор расписания --- */
+          var editDay = 0;
+          var editLessons = JSON.parse(JSON.stringify(DATA.lessons));
+          var editBells = JSON.parse(JSON.stringify(DATA.bells));
+          while (editLessons.length < 5) editLessons.push([]);
+
+          function renderLessons() {
+            var list = editLessons[editDay] || [];
+            var html = list.map(function(l, i){
+              return '<div class="lesson-row"><input type="text" data-i="'+i+'" value="'+esc(l)+'" class="lesson-in"><button class="row-del lesson-del" data-i="'+i+'">✕</button></div>';
+            }).join('');
+            if (!html) html = '<div class="hint" style="text-align:center;margin:10px 0">Нет уроков</div>';
+            $('lessonList').innerHTML = html;
+            each('#lessonList .lesson-in', function(inp){
+              inp.oninput = function(){ editLessons[editDay][+inp.getAttribute('data-i')] = inp.value; };
+            });
+            each('#lessonList .lesson-del', function(btn){
+              btn.onclick = function(){ editLessons[editDay].splice(+btn.getAttribute('data-i'), 1); renderLessons(); };
+            });
+          }
+          function renderBells() {
+            var html = editBells.map(function(b, i){
+              return '<div class="bell-row"><input type="time" data-i="'+i+'" data-k="s" value="'+hm(b[0])+'" class="bell-in"><span style="color:var(--muted)">—</span><input type="time" data-i="'+i+'" data-k="e" value="'+hm(b[1])+'" class="bell-in"><button class="row-del bell-del" data-i="'+i+'">✕</button></div>';
+            }).join('');
+            if (!html) html = '<div class="hint" style="text-align:center;margin:10px 0">Нет звонков</div>';
+            $('bellList').innerHTML = html;
+            each('#bellList .bell-in', function(inp){
+              inp.onchange = function(){
+                var i = +inp.getAttribute('data-i'), k = inp.getAttribute('data-k');
+                var p = inp.value.split(':').map(Number);
+                var sec = (p[0]|0) * 3600 + (p[1]|0) * 60;
+                if (k === 's') editBells[i] = [sec, editBells[i][1]];
+                else editBells[i] = [editBells[i][0], sec];
+              };
+            });
+            each('#bellList .bell-del', function(btn){
+              btn.onclick = function(){ editBells.splice(+btn.getAttribute('data-i'), 1); renderBells(); };
+            });
+          }
+          each('#scheduleDaySeg button', function(b){
+            b.onclick = function(){
+              editDay = +b.getAttribute('data-d');
+              each('#scheduleDaySeg button', function(x){ x.classList.toggle('on', x === b); });
+              renderLessons();
+            };
+          });
+          $('scheduleDaySeg').children[0].classList.add('on');
+          renderLessons();
+          renderBells();
+
+          $('addLessonBtn').onclick = function(){ editLessons[editDay].push('Урок'); renderLessons(); };
+          $('addBellBtn').onclick = function(){
+            var lastEnd = editBells.length ? editBells[editBells.length-1][1] : 510;
+            editBells.push([lastEnd + 300, lastEnd + 2700]);
+            renderBells();
+          };
+          $('saveScheduleBtn').onclick = function(){
+            var maxL = 0;
+            editLessons.forEach(function(l){ if (l.length > maxL) maxL = l.length; });
+            if (editBells.length < maxL) {
+              alert('Нужно минимум ' + maxL + ' звонков (по числу уроков). Добавьте звонки.');
+              return;
+            }
+            var data = { lessons: editLessons, bells: editBells };
+            if (window.Android) Android.saveSchedule(JSON.stringify(data));
+            DATA.lessons = editLessons;
+            DATA.bells = editBells;
+            rebuildDayList();
+            alert('Расписание сохранено');
+          };
+
+          /* --- главный экран --- */
+          $('date').textContent = DATA.days[nowDow]+', '+nowDate.getDate()+' '+MONTHS[nowDate.getMonth()];
+          var pager = $('pager'), chipsEl = $('chips');
+          var chipHTML = '';
+          for (var d=0; d<5; d++) chipHTML += '<button class="chip'+(d===nowDow?' today':'')+'" data-d="'+d+'">'+SHORT[d]+'</button>';
+          chipsEl.innerHTML = chipHTML;
+          var chipList = [].slice.call(chipsEl.children);
+          chipList.forEach(function(c){
+            c.onclick = function(){ var d = +c.getAttribute('data-d'); pager.scrollTo({left:d*pager.clientWidth, behavior:'smooth'}); };
+          });
+
+          function rebuildDayList() {
+            var html = '';
+            for (var d=0; d<5; d++) {
+              var L = DATA.lessons[d] || [];
+              var startTime = L.length && DATA.bells[0] ? hm(DATA.bells[0][0]) : '--:--';
+              var endTime = L.length && DATA.bells[L.length-1] ? hm(DATA.bells[L.length-1][1]) : '--:--';
+              html += '<section class="day"><div class="dayhead"><div class="dname">'+esc(DATA.days[d])+'</div><div class="dsub">'+L.length+' '+plural(L.length)+' · '+startTime+'–'+endTime+'</div></div>';
+              for (var i=0; i<L.length; i++) {
+                var b = DATA.bells[i];
+                if (!b) continue;
+                html += '<div class="card" style="--i:'+i+'" data-d="'+d+'" data-i="'+i+'"><div class="num">'+(i+1)+'</div><div class="mid"><div class="subj">'+esc(L[i])+'</div><div class="rem"></div></div><div class="time">'+hm(b[0])+'<br>'+hm(b[1])+'</div></div>';
               }
-              c.classList.toggle('now',on);
-              c.classList.toggle('past',past);
-              c.querySelector('.rem').textContent=rem;
+              html += '</section>';
+            }
+            pager.innerHTML = html;
+            markNow();
+          }
+          rebuildDayList();
+
+          var cur = -1;
+          function sync(){
+            var i = Math.round(pager.scrollLeft/Math.max(1,pager.clientWidth));
+            if (i !== cur) { cur = i; chipList.forEach(function(c,k){ c.classList.toggle('on', k === i); }); }
+          }
+          pager.addEventListener('scroll', sync, {passive:true});
+          function goStart(){ pager.scrollLeft = dayIdx * pager.clientWidth; sync(); }
+          goStart();
+          window.addEventListener('load', goStart);
+
+          function markNow() {
+            var n = new Date(), sec = n.getHours()*3600 + n.getMinutes()*60 + n.getSeconds();
+            var wd = nowDow < 5;
+            each('.card', function(c){
+              var d = +c.getAttribute('data-d'), i = +c.getAttribute('data-i');
+              var b = DATA.bells[i]; if (!b) { c.classList.remove('now','past'); return; }
+              var on = false, past = false, rem = '';
+              if (wd && d === nowDow) {
+                if (sec >= b[0] && sec < b[1]) { on = true; rem = 'до звонка ' + Math.ceil((b[1]-sec)/60) + ' мин'; }
+                else if (sec >= b[1]) { past = true; }
+              }
+              c.classList.toggle('now', on);
+              c.classList.toggle('past', past);
+              c.querySelector('.rem').textContent = rem;
             });
           }
           markNow();
-          setInterval(markNow,20000);
+          setInterval(markNow, 20000);
 
-          /* ---------- старт ---------- */
+          /* --- старт --- */
           applyTheme();
           paintWidget();
-          requestAnimationFrame(function(){requestAnimationFrame(function(){document.documentElement.classList.add('ready');});});
+          requestAnimationFrame(function(){ requestAnimationFrame(function(){ document.documentElement.classList.add('ready'); }); });
           </script>
           </body>
           </html>
           FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/ic_launcher_bg.xml')"
+
+          mkdir -p app/src/main/res/drawable
           cat > 'app/src/main/res/drawable/ic_launcher_bg.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:startColor="#FFB71C1C" android:endColor="#FF4A0000" android:angle="315" />
+              <solid android:color="#FF000000" />
           </shape>
           FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/ic_launcher_fg.xml')"
-          cat > 'app/src/main/res/drawable/ic_launcher_fg.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="108dp"
-              android:height="108dp"
-              android:viewportWidth="108"
-              android:viewportHeight="108">
-              <!-- страницы -->
-              <path android:fillColor="#FFE9D6" android:pathData="M36,30 H78 A3,3 0 0 1 81,33 V79 A3,3 0 0 1 78,82 H36 Z" />
-              <path android:fillColor="#E8CDB4" android:pathData="M76,30 H78 A3,3 0 0 1 81,33 V79 A3,3 0 0 1 78,82 H76 Z" />
-              <!-- обложка -->
-              <path android:fillColor="#FFF8F2" android:pathData="M36,26 H74 A4,4 0 0 1 78,30 V76 A4,4 0 0 1 74,80 H36 Z" />
-              <!-- корешок -->
-              <path android:fillColor="#7F0000" android:pathData="M40,26 H33 A4,4 0 0 0 29,30 V76 A4,4 0 0 0 33,80 H40 Z" />
-              <path android:fillColor="#A31515" android:pathData="M34,26 H36 V80 H34 Z" />
-              <!-- закладка -->
-              <path android:fillColor="#C62828" android:pathData="M64,26 H72 V46 L68,42 L64,46 Z" />
-              <!-- надписи на обложке -->
-              <path android:fillColor="#7F0000" android:pathData="M46,54 H66 A2,2 0 0 1 66,58 H46 A2,2 0 0 1 46,54 Z" />
-              <path android:fillColor="#B35A5A" android:pathData="M46,63 H60 A2,2 0 0 1 60,67 H46 A2,2 0 0 1 46,63 Z" />
-              <path android:fillColor="#B35A5A" android:pathData="M46,72 H56 A2,2 0 0 1 56,76 H46 A2,2 0 0 1 46,72 Z" />
-          </vector>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml')"
-          cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-              <background android:drawable="@drawable/ic_launcher_bg" />
-              <foreground android:drawable="@drawable/ic_launcher_fg" />
-          </adaptive-icon>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml')"
-          cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-              <background android:drawable="@drawable/ic_launcher_bg" />
-              <foreground android:drawable="@drawable/ic_launcher_fg" />
-          </adaptive-icon>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/java/com/example/schedule9a/WidgetThemes.kt')"
-          cat > 'app/src/main/java/com/example/schedule9a/WidgetThemes.kt' <<'FILE_END'
-          package com.example.schedule9a
 
-          import android.content.Context
-          import android.graphics.Color
-
-          /** Темы виджета. Цвета фона лежат в res/drawable/widget_bg_N.xml и row_on_N.xml. */
-          object WidgetThemes {
-              class T(
-                  val name: String, val bg1: String, val bg2: String, val text: String,
-                  val muted: String, val acc: String, val light: Boolean, val bgRes: Int, val rowRes: Int,
-              ) {
-                  val textC = Color.parseColor(text)
-                  val mutedC = Color.parseColor(muted)
-                  val accC = Color.parseColor(acc)
-              }
-
-              val all: List<T> = listOf(
-                  T("Графит", "#2A2A30", "#111114", "#FFFFFF", "#9A9AA0", "#FFFFFF", false, R.drawable.widget_bg_0, R.drawable.row_on_0),
-                  T("Полночь", "#0B0B0B", "#000000", "#FFFFFF", "#8A8A8A", "#FF6B6B", false, R.drawable.widget_bg_1, R.drawable.row_on_1),
-                  T("Бордо", "#7A0F1E", "#3A0610", "#FFEDEE", "#E0A0A6", "#FFFFFF", false, R.drawable.widget_bg_2, R.drawable.row_on_2),
-                  T("Океан", "#1E3A5F", "#0B1B33", "#FFFFFF", "#9DB6D6", "#7CC4FF", false, R.drawable.widget_bg_3, R.drawable.row_on_3),
-                  T("Фиолет", "#4B2A7A", "#1E1033", "#FFFFFF", "#BBA6DB", "#D1B3FF", false, R.drawable.widget_bg_4, R.drawable.row_on_4),
-                  T("Закат", "#F2674A", "#A82A5A", "#FFFFFF", "#FFE0D6", "#FFFFFF", false, R.drawable.widget_bg_5, R.drawable.row_on_5),
-                  T("Роза", "#C2185B", "#6A0F3A", "#FFFFFF", "#F7B6D0", "#FFFFFF", false, R.drawable.widget_bg_6, R.drawable.row_on_6),
-                  T("Янтарь", "#5A3A12", "#2A1A06", "#FFF3E0", "#D2B48C", "#FFB74D", false, R.drawable.widget_bg_7, R.drawable.row_on_7),
-                  T("Сталь", "#3A4350", "#1B2028", "#FFFFFF", "#A5B0BD", "#E3E8EE", false, R.drawable.widget_bg_8, R.drawable.row_on_8),
-                  T("Светлая", "#FFFFFF", "#EDEDF2", "#1B1B1F", "#6B6B73", "#8B0000", true, R.drawable.widget_bg_9, R.drawable.row_on_9),
-                  T("Песок", "#F7EDDD", "#E9D8BC", "#4A1410", "#8A5A45", "#8E2A1C", true, R.drawable.widget_bg_10, R.drawable.row_on_10),
-                  T("Лёд", "#E8F1FA", "#C9DDF0", "#12304F", "#5A7896", "#1565C0", true, R.drawable.widget_bg_11, R.drawable.row_on_11),
-              )
-
-              fun index(ctx: Context): Int =
-                  ctx.getSharedPreferences("ui", Context.MODE_PRIVATE).getInt("wtheme", 0).coerceIn(0, all.size - 1)
-
-              fun current(ctx: Context): T = all[index(ctx)]
-          }
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_0.xml')"
-          cat > 'app/src/main/res/drawable/widget_bg_0.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:startColor="#FF2A2A30" android:endColor="#FF111114" android:angle="315" />
-              <corners android:radius="28dp" />
-              <stroke android:width="1dp" android:color="#22FFFFFF" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_0.xml')"
-          cat > 'app/src/main/res/drawable/row_on_0.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#40FFFFFF" />
-              <corners android:radius="8dp" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_1.xml')"
-          cat > 'app/src/main/res/drawable/widget_bg_1.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:startColor="#FF0B0B0B" android:endColor="#FF000000" android:angle="315" />
-              <corners android:radius="28dp" />
-              <stroke android:width="1dp" android:color="#22FFFFFF" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_1.xml')"
-          cat > 'app/src/main/res/drawable/row_on_1.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#40FF6B6B" />
-              <corners android:radius="8dp" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_2.xml')"
-          cat > 'app/src/main/res/drawable/widget_bg_2.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:startColor="#FF7A0F1E" android:endColor="#FF3A0610" android:angle="315" />
-              <corners android:radius="28dp" />
-              <stroke android:width="1dp" android:color="#22FFFFFF" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_2.xml')"
-          cat > 'app/src/main/res/drawable/row_on_2.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#40FFFFFF" />
-              <corners android:radius="8dp" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_3.xml')"
-          cat > 'app/src/main/res/drawable/widget_bg_3.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:startColor="#FF1E3A5F" android:endColor="#FF0B1B33" android:angle="315" />
-              <corners android:radius="28dp" />
-              <stroke android:width="1dp" android:color="#22FFFFFF" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_3.xml')"
-          cat > 'app/src/main/res/drawable/row_on_3.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#407CC4FF" />
-              <corners android:radius="8dp" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_4.xml')"
-          cat > 'app/src/main/res/drawable/widget_bg_4.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:startColor="#FF4B2A7A" android:endColor="#FF1E1033" android:angle="315" />
-              <corners android:radius="28dp" />
-              <stroke android:width="1dp" android:color="#22FFFFFF" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_4.xml')"
-          cat > 'app/src/main/res/drawable/row_on_4.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#40D1B3FF" />
-              <corners android:radius="8dp" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_5.xml')"
-          cat > 'app/src/main/res/drawable/widget_bg_5.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:startColor="#FFF2674A" android:endColor="#FFA82A5A" android:angle="315" />
-              <corners android:radius="28dp" />
-              <stroke android:width="1dp" android:color="#22FFFFFF" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_5.xml')"
-          cat > 'app/src/main/res/drawable/row_on_5.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#40FFFFFF" />
-              <corners android:radius="8dp" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_6.xml')"
-          cat > 'app/src/main/res/drawable/widget_bg_6.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:startColor="#FFC2185B" android:endColor="#FF6A0F3A" android:angle="315" />
-              <corners android:radius="28dp" />
-              <stroke android:width="1dp" android:color="#22FFFFFF" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_6.xml')"
-          cat > 'app/src/main/res/drawable/row_on_6.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#40FFFFFF" />
-              <corners android:radius="8dp" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_7.xml')"
-          cat > 'app/src/main/res/drawable/widget_bg_7.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:startColor="#FF5A3A12" android:endColor="#FF2A1A06" android:angle="315" />
-              <corners android:radius="28dp" />
-              <stroke android:width="1dp" android:color="#22FFFFFF" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_7.xml')"
-          cat > 'app/src/main/res/drawable/row_on_7.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#40FFB74D" />
-              <corners android:radius="8dp" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_8.xml')"
-          cat > 'app/src/main/res/drawable/widget_bg_8.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:startColor="#FF3A4350" android:endColor="#FF1B2028" android:angle="315" />
-              <corners android:radius="28dp" />
-              <stroke android:width="1dp" android:color="#22FFFFFF" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_8.xml')"
-          cat > 'app/src/main/res/drawable/row_on_8.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#40E3E8EE" />
-              <corners android:radius="8dp" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_9.xml')"
-          cat > 'app/src/main/res/drawable/widget_bg_9.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:startColor="#FFFFFFFF" android:endColor="#FFEDEDF2" android:angle="315" />
-              <corners android:radius="28dp" />
-              <stroke android:width="1dp" android:color="#22000000" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_9.xml')"
-          cat > 'app/src/main/res/drawable/row_on_9.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#408B0000" />
-              <corners android:radius="8dp" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_10.xml')"
-          cat > 'app/src/main/res/drawable/widget_bg_10.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:startColor="#FFF7EDDD" android:endColor="#FFE9D8BC" android:angle="315" />
-              <corners android:radius="28dp" />
-              <stroke android:width="1dp" android:color="#22000000" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_10.xml')"
-          cat > 'app/src/main/res/drawable/row_on_10.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#408E2A1C" />
-              <corners android:radius="8dp" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_11.xml')"
-          cat > 'app/src/main/res/drawable/widget_bg_11.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:startColor="#FFE8F1FA" android:endColor="#FFC9DDF0" android:angle="315" />
-              <corners android:radius="28dp" />
-              <stroke android:width="1dp" android:color="#22000000" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_11.xml')"
-          cat > 'app/src/main/res/drawable/row_on_11.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#401565C0" />
-              <corners android:radius="8dp" />
-          </shape>
-          FILE_END
-          mkdir -p "$(dirname 'build.gradle.kts')"
           cat > 'build.gradle.kts' <<'FILE_END'
           plugins {
               id("com.android.application") version "8.5.2" apply false
               id("org.jetbrains.kotlin.android") version "1.9.24" apply false
           }
           FILE_END
-          mkdir -p "$(dirname 'gradle.properties')"
           cat > 'gradle.properties' <<'FILE_END'
           org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
           android.useAndroidX=true
           kotlin.code.style=official
           FILE_END
-          mkdir -p "$(dirname 'gradle/wrapper/gradle-wrapper.properties')"
+          mkdir -p gradle/wrapper
           cat > 'gradle/wrapper/gradle-wrapper.properties' <<'FILE_END'
           distributionBase=GRADLE_USER_HOME
           distributionPath=wrapper/dists
@@ -1509,7 +1734,6 @@ jobs:
           zipStoreBase=GRADLE_USER_HOME
           zipStorePath=wrapper/dists
           FILE_END
-          mkdir -p "$(dirname 'settings.gradle.kts')"
           cat > 'settings.gradle.kts' <<'FILE_END'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
           dependencyResolutionManagement { repositories { google(); mavenCentral() } }
@@ -1526,5 +1750,5 @@ jobs:
       - run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: Schedule9A-apk
+          name: Schedule-apk
           path: app/build/outputs/apk/debug/*.apk
