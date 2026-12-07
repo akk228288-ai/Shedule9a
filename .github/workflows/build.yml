@@ -99,7 +99,7 @@ jobs:
           import java.time.LocalDateTime
           import java.time.ZoneId
 
-          /** Четыре размера виджета: таймер, один урок, три урока, весь день. */
+          /** Пять размеров виджета: таймер, один урок, три урока, весь день, квадрат. */
           class TinyWidget : BaseWidget()
           class SmallWidget : BaseWidget()
           class MediumWidget : BaseWidget()
@@ -216,12 +216,12 @@ jobs:
                           if (c.fade) {
                               // Прошедшие уроки гаснут, будущие постепенно тускнеют
                               val a = if (k < ref) 0x55 else (0xFF - 0x1E * (k - ref)).coerceAtLeast(0x66)
-                              rv.setTextColor(subjects[i], if (on) 0xFF34D399.toInt() else (a shl 24) or 0xFFFFFF)
+                              rv.setTextColor(subjects[i], if (on) 0xFFFFFFFF.toInt() else (a shl 24) or 0xFFFFFF)
                               rv.setTextColor(times[i], (a shl 24) or 0x9A9AA0)
                           } else {
                               rv.setTextColor(
                                   subjects[i],
-                                  if (on) 0xFF34D399.toInt() else if (past) 0x66FFFFFF else 0xFFFFFFFF.toInt(),
+                                  if (on) 0xFFFFFFFF.toInt() else if (past) 0x66FFFFFF else 0xFFFFFFFF.toInt(),
                               )
                           }
                       }
@@ -256,37 +256,92 @@ jobs:
           cat > 'app/src/main/java/com/example/schedule9a/MainActivity.kt' <<'FILE_END'
           package com.example.schedule9a
 
+          import android.annotation.SuppressLint
           import android.app.Activity
           import android.content.Intent
+          import android.graphics.Color
           import android.net.Uri
           import android.os.Build
           import android.os.Bundle
           import android.provider.Settings
-          import android.widget.Button
-          import android.widget.LinearLayout
-          import android.widget.TextView
+          import android.webkit.JavascriptInterface
+          import android.webkit.WebView
+          import java.time.LocalDate
 
           class MainActivity : Activity() {
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  val pad = (24 * resources.displayMetrics.density).toInt()
-                  val root = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setPadding(pad, pad * 2, pad, pad)
-                  }
-                  root.addView(TextView(this).apply {
-                      textSize = 16f
-                      text = "Виджет «Расписание 9А»\n\n1. Долгое нажатие на рабочем столе → Виджеты → Расписание 9А (на выбор 4 размера).\n\n" +
-                          "2. Чтобы таймер переключался ровно по звонку, разрешите точные будильники (Android 12+)."
-                  })
-                  root.addView(Button(this).apply {
-                      text = "Разрешить точные будильники"
-                      setOnClickListener {
+
+              private fun hm(sec: Int) = "%02d:%02d".format(sec / 3600, sec % 3600 / 60)
+              private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;")
+
+              inner class Bridge {
+                  @JavascriptInterface
+                  fun requestExact() {
+                      runOnUiThread {
                           if (Build.VERSION.SDK_INT >= 31)
                               startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
                       }
-                  })
-                  setContentView(root)
+                  }
+              }
+
+              private fun buildHtml(): String {
+                  val today = (LocalDate.now().dayOfWeek.value - 1).coerceAtMost(4)
+                  val sb = StringBuilder()
+                  sb.append("""<!DOCTYPE html><html><head><meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <style>
+          html,body{margin:0;height:100%;background:#FBF1F1;color:#7F0000;font-family:sans-serif}
+          #bar{position:fixed;top:0;left:0;right:0;z-index:2;display:flex;align-items:center;justify-content:space-between;
+            padding:14px 16px;background:#FBF1F1;border-bottom:1px solid #E8CFCF}
+          #bar b{font-size:17px}
+          #bar button{border:1px solid #7F0000;background:none;color:#7F0000;border-radius:14px;padding:6px 12px;font-size:12px}
+          #pager{display:flex;height:100%;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scrollbar-width:none}
+          #pager::-webkit-scrollbar{display:none}
+          .day{flex:0 0 100%;box-sizing:border-box;height:100%;overflow-y:auto;scroll-snap-align:start;scroll-snap-stop:always;
+            padding:68px 20px 70px}
+          h1{margin:8px 0 4px;font-size:28px}
+          .tag{display:inline-block;font-size:12px;color:#FBF1F1;background:#7F0000;border-radius:10px;padding:2px 10px;vertical-align:middle;margin-left:8px}
+          .hint{font-size:12px;color:#A31515;opacity:.7;margin-bottom:12px}
+          .row{display:flex;gap:14px;padding:12px 4px;border-bottom:1px solid #E8CFCF;color:#A31515;font-size:17px}
+          .row i{font-style:normal;width:48px;color:#7F0000;opacity:.7}
+          .row span{flex:1}
+          #dots{position:fixed;bottom:18px;left:0;right:0;display:flex;justify-content:center;gap:10px;z-index:2}
+          .dot{width:9px;height:9px;border-radius:50%;background:#7F0000;opacity:.25}
+          .dot.on{opacity:1}
+          </style></head><body>
+          <div id="bar"><b>Расписание 9А</b><button onclick="Android.requestExact()">⏰ Точные будильники</button></div>
+          <div id="pager">
+          """)
+                  for (day in Schedule.lessons.indices) {
+                      sb.append("<section class=\"day\"><h1>").append(esc(Schedule.dayNames[day]))
+                      if (day == today) sb.append("<span class=\"tag\">сегодня</span>")
+                      sb.append("</h1><div class=\"hint\">листайте влево → следующий день</div>")
+                      Schedule.lessons[day].forEachIndexed { i, name ->
+                          sb.append("<div class=\"row\"><i>").append(hm(Schedule.bells[i].first))
+                              .append("</i><span>").append(i + 1).append(". ").append(esc(name)).append("</span></div>")
+                      }
+                      sb.append("</section>\n")
+                  }
+                  sb.append("</div><div id=\"dots\">")
+                  for (day in Schedule.lessons.indices) sb.append("<div class=\"dot\"></div>")
+                  sb.append("</div><script>var T=").append(today).append(";")
+                  sb.append("""
+          var p=document.getElementById('pager'),dots=document.querySelectorAll('.dot');
+          function upd(){var i=Math.round(p.scrollLeft/p.clientWidth);dots.forEach(function(d,k){d.classList.toggle('on',k==i)});}
+          p.addEventListener('scroll',upd);
+          window.onload=function(){p.scrollLeft=T*p.clientWidth;upd();};
+          </script></body></html>""")
+                  return sb.toString()
+              }
+
+              @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val web = WebView(this)
+                  web.setBackgroundColor(Color.parseColor("#FBF1F1"))
+                  web.settings.javaScriptEnabled = true
+                  web.addJavascriptInterface(Bridge(), "Android")
+                  web.loadDataWithBaseURL(null, buildHtml(), "text/html", "utf-8", null)
+                  setContentView(web)
                   BaseWidget.updateAll(this)
               }
           }
@@ -374,7 +429,7 @@ jobs:
           cat > 'app/src/main/res/drawable/row_on.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#3334D399" />
+              <solid android:color="#44FFFFFF" />
               <corners android:radius="8dp" />
           </shape>
           FILE_END
@@ -464,9 +519,9 @@ jobs:
                       <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
                           android:textColor="#9A9AA0" android:textSize="11sp" />
                       <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#34D399" android:textSize="26sp" android:textStyle="bold" />
+                          android:textColor="#FFFFFF" android:textSize="26sp" android:textStyle="bold" />
                       <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#34D399" android:textSize="26sp" android:textStyle="bold" android:visibility="gone" />
+                          android:textColor="#FFFFFF" android:textSize="26sp" android:textStyle="bold" android:visibility="gone" />
                       <TextView android:id="@+id/caption" android:layout_width="wrap_content" android:layout_height="wrap_content"
                           android:textColor="#9A9AA0" android:textSize="11sp" />
                   </LinearLayout>
@@ -522,9 +577,9 @@ jobs:
                       <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
                           android:textColor="#9A9AA0" android:textSize="11sp" />
                       <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#34D399" android:textSize="24sp" android:textStyle="bold" />
+                          android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" />
                       <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#34D399" android:textSize="24sp" android:textStyle="bold" android:visibility="gone" />
+                          android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" android:visibility="gone" />
                       <TextView android:id="@+id/caption" android:layout_width="wrap_content" android:layout_height="wrap_content"
                           android:textColor="#9A9AA0" android:textSize="11sp" />
                   </LinearLayout>
@@ -553,9 +608,9 @@ jobs:
                   <LinearLayout android:layout_width="wrap_content" android:layout_height="match_parent"
                       android:orientation="vertical" android:gravity="center_vertical|end" android:paddingStart="6dp">
                       <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#34D399" android:textSize="20sp" android:textStyle="bold" />
+                          android:textColor="#FFFFFF" android:textSize="20sp" android:textStyle="bold" />
                       <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#34D399" android:textSize="20sp" android:textStyle="bold" android:visibility="gone" />
+                          android:textColor="#FFFFFF" android:textSize="20sp" android:textStyle="bold" android:visibility="gone" />
                       <TextView android:id="@+id/caption" android:layout_width="wrap_content" android:layout_height="wrap_content"
                           android:textColor="#9A9AA0" android:textSize="10sp" />
                   </LinearLayout>
@@ -572,9 +627,9 @@ jobs:
                   android:orientation="horizontal" android:gravity="center_vertical" android:layout_marginBottom="2dp"
                   android:paddingHorizontal="3dp">
                   <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                      android:textColor="#34D399" android:textSize="22sp" android:textStyle="bold" />
+                      android:textColor="#FFFFFF" android:textSize="22sp" android:textStyle="bold" />
                   <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                      android:textColor="#34D399" android:textSize="22sp" android:textStyle="bold" android:visibility="gone" />
+                      android:textColor="#FFFFFF" android:textSize="22sp" android:textStyle="bold" android:visibility="gone" />
                   <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
                       android:orientation="vertical" android:paddingStart="4dp">
                       <TextView android:id="@+id/label" android:layout_width="match_parent" android:layout_height="wrap_content"
@@ -647,9 +702,9 @@ jobs:
               <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
                   android:textColor="#9A9AA0" android:textSize="11sp" android:singleLine="true" />
               <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                  android:textColor="#34D399" android:textSize="24sp" android:textStyle="bold" />
+                  android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" />
               <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                  android:textColor="#34D399" android:textSize="24sp" android:textStyle="bold" android:visibility="gone" />
+                  android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" android:visibility="gone" />
               <TextView android:id="@+id/caption" android:layout_width="wrap_content" android:layout_height="wrap_content"
                   android:textColor="#9A9AA0" android:textSize="10sp" android:singleLine="true" />
           </LinearLayout>
