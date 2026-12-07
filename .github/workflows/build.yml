@@ -175,15 +175,27 @@ jobs:
                   }
 
                   private fun build(ctx: Context, c: Cfg, now: LocalDateTime, st: Schedule.State): RemoteViews {
+                      val th = WidgetThemes.current(ctx)
+                      val rgbText = th.textC and 0xFFFFFF
+                      val rgbMuted = th.mutedC and 0xFFFFFF
                       val list = Schedule.lessons[st.dayIndex]
                       val isWeekday = now.dayOfWeek.value <= 5
                       val rv = RemoteViews(ctx.packageName, c.layout)
+
+                      // Тема: фон и основные цвета
+                      rv.setInt(R.id.root, "setBackgroundResource", th.bgRes)
+                      rv.setTextColor(R.id.label, th.mutedC)
+                      rv.setTextColor(R.id.caption, th.mutedC)
+                      rv.setTextColor(R.id.timer, th.accC)
+                      rv.setTextColor(R.id.idle, th.accC)
 
                       if (c.hasDate) {
                           rv.setTextViewText(
                               R.id.date,
                               "${Schedule.dayNames[now.dayOfWeek.value - 1]}, ${now.dayOfMonth} ${Schedule.months[now.monthValue - 1]}",
                           )
+                          rv.setTextColor(R.id.date, th.mutedC)
+                          rv.setTextColor(R.id.wtitle, th.textC)
                       }
 
                       // С какого урока начинать список: у маленьких виджетов — с текущего или ближайшего
@@ -200,7 +212,7 @@ jobs:
                                   rv.setTextViewText(times[i], "")
                                   rv.setTextViewText(subjects[i], "На сегодня всё")
                                   rv.setInt(rows[i], "setBackgroundResource", 0)
-                                  rv.setTextColor(subjects[i], 0xFFFFFFFF.toInt())
+                                  rv.setTextColor(subjects[i], th.textC)
                               } else {
                                   rv.setViewVisibility(rows[i], View.GONE)
                               }
@@ -214,16 +226,17 @@ jobs:
                           val on = k == st.current
                           val past = !c.windowed && isWeekday &&
                               (if (st.current != -1) k < st.current else Schedule.bells[k].second <= st.nowSec)
-                          rv.setInt(rows[i], "setBackgroundResource", if (on) R.drawable.row_on else 0)
+                          rv.setInt(rows[i], "setBackgroundResource", if (on) th.rowRes else 0)
                           if (c.fade) {
                               // Прошедшие уроки гаснут, будущие постепенно тускнеют
                               val a = if (k < ref) 0x55 else (0xFF - 0x1E * (k - ref)).coerceAtLeast(0x66)
-                              rv.setTextColor(subjects[i], if (on) 0xFFFFFFFF.toInt() else (a shl 24) or 0xFFFFFF)
-                              rv.setTextColor(times[i], (a shl 24) or 0x9A9AA0)
+                              rv.setTextColor(subjects[i], if (on) th.accC else (a shl 24) or rgbText)
+                              rv.setTextColor(times[i], (a shl 24) or rgbMuted)
                           } else {
+                              rv.setTextColor(times[i], th.mutedC)
                               rv.setTextColor(
                                   subjects[i],
-                                  if (on) 0xFFFFFFFF.toInt() else if (past) 0x66FFFFFF else 0xFFFFFFFF.toInt(),
+                                  if (on) th.accC else if (past) (0x66 shl 24) or rgbText else th.textC,
                               )
                           }
                       }
@@ -278,8 +291,9 @@ jobs:
 
               private lateinit var web: WebView
               private val prefs by lazy { getSharedPreferences("ui", MODE_PRIVATE) }
-              private val themeKeys = listOf("bordo", "rose", "sand", "slate")
+              private val themeKeys = listOf("bordo", "rose", "sand", "slate", "cherry", "coral", "lavender", "ocean", "gold", "dusk", "mono", "peach")
               private val modes = listOf("auto", "light", "dark")
+              private val sizes = listOf("s", "m", "l")
               private var chromeColor = Color.parseColor("#FBF1F1")
               private var firstChrome = true
 
@@ -293,8 +307,16 @@ jobs:
                   }
 
                   @JavascriptInterface
-                  fun save(p: String, m: String) {
-                      if (p in themeKeys && m in modes) prefs.edit().putString("p", p).putString("m", m).apply()
+                  fun save(p: String, m: String, f: String) {
+                      if (p in themeKeys && m in modes && f in sizes)
+                          prefs.edit().putString("p", p).putString("m", m).putString("fs", f).apply()
+                  }
+
+                  @JavascriptInterface
+                  fun saveWidget(i: Int) {
+                      if (i < 0 || i >= WidgetThemes.all.size) return
+                      prefs.edit().putInt("wtheme", i).apply()
+                      runOnUiThread { BaseWidget.updateAll(this@MainActivity) }
                   }
 
                   @JavascriptInterface
@@ -310,6 +332,7 @@ jobs:
               private fun dataJson(): String {
                   val p = (prefs.getString("p", "bordo") ?: "bordo").let { if (it in themeKeys) it else "bordo" }
                   val m = (prefs.getString("m", "auto") ?: "auto").let { if (it in modes) it else "auto" }
+                  val f = (prefs.getString("fs", "m") ?: "m").let { if (it in sizes) it else "m" }
                   val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
                   val sb = StringBuilder("{")
                   sb.append("\"days\":[").append(Schedule.dayNames.joinToString(",") { js(it) }).append("],")
@@ -319,8 +342,19 @@ jobs:
                   sb.append("\"bells\":[")
                       .append(Schedule.bells.joinToString(",") { "[" + it.first + "," + it.second + "]" })
                       .append("],")
+                  sb.append("\"wthemes\":[")
+                      .append(
+                          WidgetThemes.all.joinToString(",") {
+                              "{\"n\":" + js(it.name) + ",\"bg1\":" + js(it.bg1) + ",\"bg2\":" + js(it.bg2) +
+                                  ",\"text\":" + js(it.text) + ",\"muted\":" + js(it.muted) + ",\"acc\":" + js(it.acc) +
+                                  ",\"l\":" + it.light + "}"
+                          },
+                      )
+                      .append("],")
+                  sb.append("\"w\":").append(WidgetThemes.index(this)).append(",")
                   sb.append("\"p\":").append(js(p)).append(",")
                   sb.append("\"m\":").append(js(m)).append(",")
+                  sb.append("\"fs\":").append(js(f)).append(",")
                   sb.append("\"sys\":").append(night).append("}")
                   return sb.toString()
               }
@@ -384,7 +418,7 @@ jobs:
 
               @Deprecated("Deprecated in Java")
               override fun onBackPressed() {
-                  web.evaluateJavascript("closeSheet()") { r -> if (r != "true") finish() }
+                  web.evaluateJavascript("closeSettings()") { r -> if (r != "true") finish() }
               }
           }
           FILE_END
@@ -490,12 +524,12 @@ jobs:
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
               android:layout_width="match_parent" android:layout_height="match_parent"
               android:orientation="vertical" android:padding="10dp"
-              android:background="@drawable/widget_bg">
+              android:id="@+id/root" android:background="@drawable/widget_bg">
 
               <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                   android:orientation="horizontal" android:layout_marginBottom="4dp">
                   <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-                      android:text="Расписание" android:textColor="#FFFFFF" android:textSize="15sp" android:textStyle="bold" />
+                      android:id="@+id/wtitle" android:text="Расписание" android:textColor="#FFFFFF" android:textSize="15sp" android:textStyle="bold" />
                   <TextView android:id="@+id/date" android:layout_width="wrap_content" android:layout_height="wrap_content"
                       android:textColor="#9A9AA0" android:textSize="10sp" android:layout_gravity="bottom" />
               </LinearLayout>
@@ -576,12 +610,12 @@ jobs:
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
               android:layout_width="match_parent" android:layout_height="match_parent"
               android:orientation="vertical" android:padding="8dp"
-              android:background="@drawable/widget_bg">
+              android:id="@+id/root" android:background="@drawable/widget_bg">
 
               <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                   android:orientation="horizontal" android:layout_marginBottom="2dp">
                   <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-                      android:text="Расписание" android:textColor="#FFFFFF" android:textSize="13sp" android:textStyle="bold" />
+                      android:id="@+id/wtitle" android:text="Расписание" android:textColor="#FFFFFF" android:textSize="13sp" android:textStyle="bold" />
                   <TextView android:id="@+id/date" android:layout_width="wrap_content" android:layout_height="wrap_content"
                       android:textColor="#9A9AA0" android:textSize="10sp" android:layout_gravity="bottom" />
               </LinearLayout>
@@ -634,7 +668,7 @@ jobs:
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
               android:layout_width="match_parent" android:layout_height="match_parent"
               android:orientation="horizontal" android:gravity="center_vertical" android:padding="8dp"
-              android:background="@drawable/widget_bg">
+              android:id="@+id/root" android:background="@drawable/widget_bg">
               <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
                   android:orientation="vertical">
                   <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
@@ -664,7 +698,7 @@ jobs:
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
               android:layout_width="match_parent" android:layout_height="match_parent"
               android:orientation="vertical" android:padding="8dp"
-              android:background="@drawable/widget_bg">
+              android:id="@+id/root" android:background="@drawable/widget_bg">
               <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                   android:orientation="horizontal" android:gravity="center_vertical" android:layout_marginBottom="2dp"
                   android:paddingHorizontal="3dp">
@@ -740,7 +774,7 @@ jobs:
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
               android:layout_width="match_parent" android:layout_height="match_parent"
               android:orientation="vertical" android:gravity="center" android:padding="6dp"
-              android:background="@drawable/widget_bg">
+              android:id="@+id/root" android:background="@drawable/widget_bg">
               <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
                   android:textColor="#9A9AA0" android:textSize="11sp" android:singleLine="true" />
               <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
@@ -848,19 +882,21 @@ jobs:
           <style>
           :root{--bg:#FBF1F1;--card:#FFFFFF;--text:#7F0000;--muted:#A65A5A;--accent:#8B0000;--on:#FFFFFF;--line:#EBD5D5;--shadow:0 3px 12px rgba(90,0,0,.09)}
           *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+          html{font-size:16px;-webkit-text-size-adjust:100%}
           html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,'Roboto',sans-serif}
           body{display:flex;flex-direction:column}
+          button{font-family:inherit}
           .ready *{transition:background-color .5s ease,color .5s ease,border-color .5s ease,box-shadow .5s ease,fill .5s ease,stroke .5s ease,opacity .4s ease}
 
-          #top{display:flex;align-items:center;justify-content:space-between;padding:14px 18px 6px}
-          .eyebrow{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:600}
-          .title{font-size:28px;font-weight:800;line-height:1.15;color:var(--text)}
-          .icon-btn{width:46px;height:46px;border-radius:16px;border:1px solid var(--line);background:var(--card);color:var(--text);display:flex;align-items:center;justify-content:center;padding:0;box-shadow:var(--shadow)}
-          .icon-btn:active{transform:scale(.94)}
-          .icon-btn svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+          #top{display:flex;align-items:center;gap:14px;padding:14px 18px 6px}
+          .eyebrow{font-size:.75rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:600}
+          .title{font-size:1.75rem;font-weight:800;line-height:1.15;color:var(--text)}
+          .icon-btn{width:46px;height:46px;flex:none;border-radius:16px;border:1px solid var(--line);background:var(--card);color:var(--text);display:flex;align-items:center;justify-content:center;padding:0;box-shadow:var(--shadow)}
+          .icon-btn:active{transform:scale(.92)}
+          .icon-btn svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 
           #chips{display:flex;gap:8px;padding:8px 16px 10px}
-          .chip{flex:1;position:relative;border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:14px;padding:10px 0 14px;font-size:14px;font-weight:700;font-family:inherit}
+          .chip{flex:1;position:relative;border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:14px;padding:10px 0 14px;font-size:.875rem;font-weight:700}
           .chip.on{background:var(--accent);border-color:var(--accent);color:var(--on)}
           .chip.today::after{content:'';position:absolute;bottom:6px;left:50%;width:4px;height:4px;margin-left:-2px;border-radius:50%;background:currentColor}
 
@@ -868,99 +904,174 @@ jobs:
           #pager::-webkit-scrollbar{display:none}
           .day{flex:0 0 100%;height:100%;overflow-y:auto;scroll-snap-align:start;scroll-snap-stop:always;padding:4px 16px 32px}
           .dayhead{padding:4px 4px 2px}
-          .dname{font-size:24px;font-weight:800;color:var(--text)}
-          .dsub{font-size:13px;color:var(--muted);margin-top:2px}
+          .dname{font-size:1.5rem;font-weight:800;color:var(--text)}
+          .dsub{font-size:.8rem;color:var(--muted);margin-top:2px}
 
           @keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+          @keyframes slidein{from{opacity:0;transform:translateX(14px)}to{opacity:1;transform:none}}
           .card{display:flex;align-items:center;gap:14px;background:var(--card);border:1px solid var(--line);border-radius:20px;padding:12px 14px;margin:10px 0;box-shadow:var(--shadow);animation:rise .5s ease backwards;animation-delay:calc(var(--i) * 45ms)}
           .card.now{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
           .card.past{opacity:.5}
           .num{width:36px;height:36px;border-radius:12px;background:var(--accent);color:var(--on);display:flex;align-items:center;justify-content:center;font-weight:800;flex:none}
           .mid{flex:1;min-width:0}
-          .subj{font-size:17px;font-weight:700;color:var(--text)}
-          .rem{display:none;font-size:12px;font-weight:600;color:var(--muted);margin-top:2px}
+          .subj{font-size:1.06rem;font-weight:700;color:var(--text)}
+          .rem{display:none;font-size:.75rem;font-weight:600;color:var(--muted);margin-top:2px}
           .card.now .rem{display:block}
-          .time{text-align:right;font-size:13px;color:var(--muted);line-height:1.4;font-variant-numeric:tabular-nums;flex:none}
+          .time{text-align:right;font-size:.8rem;color:var(--muted);line-height:1.4;font-variant-numeric:tabular-nums;flex:none}
 
-          .backdrop{position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.5);opacity:0;pointer-events:none;z-index:5}
-          .backdrop.show{opacity:1;pointer-events:auto}
-          .sheet{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--card);border-radius:28px 28px 0 0;padding:10px 20px 26px;transform:translateY(105%);box-shadow:0 -8px 30px rgba(0,0,0,.3)}
-          .ready .sheet{transition:transform .38s cubic-bezier(.2,.8,.2,1),background-color .5s ease,color .5s ease}
-          .sheet.show{transform:none}
-          .grab{width:42px;height:4px;border-radius:2px;background:var(--line);margin:0 auto 12px}
-          .sheet h1{margin:0 0 4px;font-size:20px;color:var(--text)}
-          .sheet h2{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:16px 0 8px}
+          /* ---------- настройки ---------- */
+          #settings{position:fixed;left:0;top:0;right:0;bottom:0;z-index:6;background:var(--bg);display:flex;flex-direction:column;transform:translateX(-102%);box-shadow:8px 0 30px rgba(0,0,0,.3)}
+          .ready #settings{transition:transform .42s cubic-bezier(.2,.8,.2,1),background-color .5s ease}
+          #settings.show{transform:none}
+          .stitle{font-size:1.5rem;font-weight:800;color:var(--text)}
           .seg{display:flex;background:var(--bg);border-radius:16px;padding:4px;gap:4px}
-          .seg button{flex:1;border:0;background:transparent;color:var(--text);padding:11px 0;border-radius:12px;font-size:14px;font-weight:700;font-family:inherit}
+          .seg button{flex:1;border:0;background:transparent;color:var(--text);padding:11px 0;border-radius:12px;font-size:.875rem;font-weight:700}
           .seg button.on{background:var(--accent);color:var(--on)}
-          .swatches{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
-          .sw{border:2px solid transparent;background:none;border-radius:18px;padding:8px 0 6px;color:var(--text);font-size:12px;font-weight:700;font-family:inherit;display:flex;flex-direction:column;align-items:center;gap:6px}
-          .sw i{width:46px;height:46px;border-radius:50%;display:block;border:1px solid var(--line)}
+          .tabs{margin:8px 16px 4px;background:var(--card);border:1px solid var(--line)}
+          .panes{flex:1;min-height:0;overflow-y:auto;padding:4px 16px 28px}
+          .spane{display:none}
+          .spane.show{display:block;animation:slidein .35s ease}
+          .group{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:14px 14px 16px;margin:10px 0;box-shadow:var(--shadow)}
+          .group h2{font-size:.75rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 10px 4px}
+          .group .seg{background:var(--bg)}
+          .hint{font-size:.8rem;color:var(--muted);margin:10px 4px 0;line-height:1.35}
+          .swatches{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+          .sw{border:2px solid transparent;background:none;border-radius:18px;padding:8px 0 6px;color:var(--text);font-size:.72rem;font-weight:700;display:flex;flex-direction:column;align-items:center;gap:6px}
+          .sw i{width:46px;height:46px;border-radius:50%;display:block;border:1px solid var(--line);position:relative}
+          .sw i b{position:absolute;left:50%;top:50%;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%}
           .sw.on{border-color:var(--accent)}
-          .row-btn{width:100%;margin-top:18px;padding:13px;border-radius:16px;border:1px solid var(--line);background:transparent;color:var(--text);font-size:15px;font-weight:700;font-family:inherit}
+          .row-btn{width:100%;padding:13px;border-radius:16px;border:1px solid var(--line);background:transparent;color:var(--text);font-size:.94rem;font-weight:700}
+          .row-btn:active{transform:scale(.98)}
+
+          .wprev{border-radius:26px;padding:12px 14px;border:1px solid rgba(255,255,255,.14);margin:2px 0}
+          .wp-head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px;font-size:.8rem}
+          .wp-head b{font-size:.9rem}
+          .wp-body{display:flex;gap:10px;align-items:center}
+          .wp-rows{flex:1.25;min-width:0}
+          .wp-row{display:flex;gap:8px;padding:3px 6px;border-radius:8px;font-size:.8rem;white-space:nowrap;overflow:hidden}
+          .wp-row .t{width:2.8em;flex:none}
+          .wp-right{flex:1;padding-left:4px}
+          .wp-right .l,.wp-right .c{font-size:.72rem}
+          .wp-right .tm{font-size:1.7rem;font-weight:800;line-height:1.1}
           </style>
           </head>
           <body>
           <header id="top">
+            <button class="icon-btn" id="settingsBtn" aria-label="Настройки">
+              <svg viewBox="0 0 24 24"><path d="M4 12h15"/><path d="M13 6l6 6-6 6"/></svg>
+            </button>
             <div>
               <div class="eyebrow" id="date"></div>
               <div class="title">Расписание 9А</div>
             </div>
-            <button class="icon-btn" id="themeBtn" aria-label="Темы">
-              <svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.9 1.5-1.9-.3-1 .3-2.1 1.4-2.1H17a4 4 0 0 0 4-4c0-5-4-10-9-10z"/><circle cx="7.5" cy="11.5" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15" cy="8" r="1"/></svg>
-            </button>
           </header>
           <nav id="chips"></nav>
           <main id="pager"></main>
 
-          <div class="backdrop" id="bd"></div>
-          <div class="sheet" id="sheet">
-            <div class="grab"></div>
-            <h1>Оформление</h1>
-            <h2>Режим</h2>
-            <div class="seg" id="seg">
-              <button data-m="auto">Авто</button>
-              <button data-m="light">Светлая</button>
-              <button data-m="dark">Тёмная</button>
+          <div id="settings">
+            <div id="sbar" style="display:flex;align-items:center;gap:14px;padding:14px 18px 6px">
+              <button class="icon-btn" id="backBtn" aria-label="Назад">
+                <svg viewBox="0 0 24 24"><path d="M20 12H5"/><path d="M11 6l-6 6 6 6"/></svg>
+              </button>
+              <div class="stitle">Настройки</div>
             </div>
-            <h2>Тема</h2>
-            <div class="swatches" id="sw"></div>
-            <button class="row-btn" id="alarmBtn">⏰ Точные будильники для виджета</button>
+            <div class="seg tabs" id="tabs">
+              <button data-t="app">Приложение</button>
+              <button data-t="widget">Виджет</button>
+            </div>
+            <div class="panes">
+              <div class="spane" id="pane-app">
+                <div class="group">
+                  <h2>Режим</h2>
+                  <div class="seg" id="seg">
+                    <button data-m="auto">Авто</button>
+                    <button data-m="light">Светлая</button>
+                    <button data-m="dark">Тёмная</button>
+                  </div>
+                  <div class="hint">«Авто» следует системной теме телефона.</div>
+                </div>
+                <div class="group">
+                  <h2>Тема приложения</h2>
+                  <div class="swatches" id="sw"></div>
+                </div>
+                <div class="group">
+                  <h2>Размер текста</h2>
+                  <div class="seg" id="fsseg">
+                    <button data-f="s">Мелкий</button>
+                    <button data-f="m">Обычный</button>
+                    <button data-f="l">Крупный</button>
+                  </div>
+                </div>
+                <div class="group">
+                  <h2>Виджет</h2>
+                  <button class="row-btn" id="alarmBtn">⏰ Разрешить точные будильники</button>
+                  <div class="hint">Нужно на Android 12+, чтобы таймер на виджете переключался ровно по звонку.</div>
+                </div>
+              </div>
+              <div class="spane" id="pane-widget">
+                <div class="group">
+                  <h2>Предпросмотр</h2>
+                  <div class="wprev" id="wprev">
+                    <div class="wp-head"><b class="wp-t">Расписание</b><span class="wp-m" id="wpdate"></span></div>
+                    <div class="wp-body">
+                      <div class="wp-rows" id="wprows"></div>
+                      <div class="wp-right">
+                        <div class="l wp-m">Урок 2</div>
+                        <div class="tm wp-a">0:23</div>
+                        <div class="c wp-m">до звонка</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="group">
+                  <h2>Тема виджета</h2>
+                  <div class="swatches" id="wsw"></div>
+                  <div class="hint">Применяется к виджетам на рабочем столе сразу после выбора.</div>
+                </div>
+              </div>
+            </div>
           </div>
 
           <script>
           var DATA = __DATA__;
 
+          function P(bg,card,text,muted,acc,line){return {bg:bg,card:card,text:text,muted:muted,accent:acc,on:'#FFFFFF',line:line};}
           var THEMES = {
-            bordo: {name:'Бордо',
-              l:{bg:'#FBF1F1',card:'#FFFFFF',text:'#7F0000',muted:'#A65A5A',accent:'#8B0000',on:'#FFFFFF',line:'#EBD5D5'},
-              d:{bg:'#170B0D',card:'#261316',text:'#FF8E8E',muted:'#B96B6E',accent:'#C62828',on:'#FFFFFF',line:'#3A2024'}},
-            rose: {name:'Роза',
-              l:{bg:'#FFEEF1',card:'#FFFFFF',text:'#7A0A22',muted:'#B0566A',accent:'#A8173B',on:'#FFFFFF',line:'#F5D3DA'},
-              d:{bg:'#1E0D13',card:'#2E1720',text:'#FF9AB0',muted:'#C0708A',accent:'#D81B60',on:'#FFFFFF',line:'#43232D'}},
-            sand: {name:'Песок',
-              l:{bg:'#F7EDDD',card:'#FFFAF1',text:'#7A130E',muted:'#A8613F',accent:'#8E2A1C',on:'#FFFFFF',line:'#E8D6BA'},
-              d:{bg:'#1B1410',card:'#292019',text:'#F29480',muted:'#B87866',accent:'#BF4A33',on:'#FFFFFF',line:'#3D3027'}},
-            slate:{name:'Графит',
-              l:{bg:'#ECEDF1',card:'#FFFFFF',text:'#7B1118',muted:'#9A5A60',accent:'#8E1B24',on:'#FFFFFF',line:'#D8DAE1'},
-              d:{bg:'#0F1013',card:'#1A1C21',text:'#FF8F96',muted:'#B26E74',accent:'#B3262F',on:'#FFFFFF',line:'#2B2E35'}}
+            bordo:   {name:'Бордо',   l:P('#FBF1F1','#FFFFFF','#7F0000','#A65A5A','#8B0000','#EBD5D5'), d:P('#170B0D','#261316','#FF8E8E','#B96B6E','#C62828','#3A2024')},
+            rose:    {name:'Роза',    l:P('#FFEEF1','#FFFFFF','#7A0A22','#B0566A','#A8173B','#F5D3DA'), d:P('#1E0D13','#2E1720','#FF9AB0','#C0708A','#D81B60','#43232D')},
+            sand:    {name:'Песок',   l:P('#F7EDDD','#FFFAF1','#7A130E','#A8613F','#8E2A1C','#E8D6BA'), d:P('#1B1410','#292019','#F29480','#B87866','#BF4A33','#3D3027')},
+            slate:   {name:'Графит',  l:P('#ECEDF1','#FFFFFF','#7B1118','#9A5A60','#8E1B24','#D8DAE1'), d:P('#0F1013','#1A1C21','#FF8F96','#B26E74','#B3262F','#2B2E35')},
+            cherry:  {name:'Вишня',   l:P('#F6E8EC','#FFFFFF','#6B0020','#9C4A5E','#7E0A2A','#E6C6CE'), d:P('#1A0A10','#2B1019','#FF8AA3','#B8667A','#A3153D','#401B26')},
+            coral:   {name:'Коралл',  l:P('#FFF0EA','#FFFFFF','#8A1B0C','#B8624F','#D6452F','#F6D6CB'), d:P('#1F100C','#311B15','#FF9A85','#C2745F','#E0553C','#46271F')},
+            lavender:{name:'Лаванда', l:P('#F3EEFA','#FFFFFF','#6E0F2A','#9A5B78','#8A1C55','#E0D5EE'), d:P('#150F1D','#221A2E','#FF9CC0','#B77C98','#B0306F','#35294A')},
+            ocean:   {name:'Океан',   l:P('#EAF2F8','#FFFFFF','#7A1010','#9E5757','#8E1B1B','#CFE0EE'), d:P('#0B131B','#142029','#FF8F8F','#B76A6A','#C23B3B','#22364A')},
+            gold:    {name:'Золото',  l:P('#FBF3DC','#FFFCF0','#6E1A0A','#9A6A2F','#8A3B0E','#EAD9A8'), d:P('#1A150A','#2A2210','#F5A27A','#BC8D55','#C46A26','#403517')},
+            dusk:    {name:'Сумерки', l:P('#EFE9F1','#FFFFFF','#6A0F2E','#945872','#7B1D45','#DACCE0'), d:P('#120D16','#1D1523','#FF93B5','#B3708A','#A02A5C','#33263C')},
+            mono:    {name:'Монохром',l:P('#F4F4F4','#FFFFFF','#7F0000','#8A6A6A','#7F0000','#E0E0E0'), d:P('#000000','#121212','#FF7A7A','#A86A6A','#B71C1C','#262626')},
+            peach:   {name:'Персик',  l:P('#FFF1E6','#FFFFFF','#7C1A06','#B3694A','#C04A1E','#F4D8C4'), d:P('#1D120B','#2E1D13','#FFA27A','#C27C5C','#D5622F','#45301F')}
           };
-          var KEYS = ['bordo','rose','sand','slate'];
+          var KEYS = ['bordo','rose','sand','slate','cherry','coral','lavender','ocean','gold','dusk','mono','peach'];
+          var FS = {s:0.9,m:1,l:1.15};
           var SHORT = ['Пн','Вт','Ср','Чт','Пт'];
           var MONTHS = ['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'];
 
+          function $(id){return document.getElementById(id);}
+          function each(sel,fn){[].forEach.call(document.querySelectorAll(sel),fn);}
           function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
           function hm(s){var h=Math.floor(s/3600),m=Math.floor(s%3600/60);return (h<10?'0':'')+h+':'+(m<10?'0':'')+m;}
           function plural(n){return n==1?'урок':(n<5?'урока':'уроков');}
           function isDark(){return DATA.m==='dark'||(DATA.m==='auto'&&DATA.sys);}
 
-          /* ---------- тема ---------- */
-          function paintSheet(d){
-            [].forEach.call(document.querySelectorAll('#seg button'),function(b){b.classList.toggle('on',b.getAttribute('data-m')===DATA.m);});
-            [].forEach.call(document.querySelectorAll('.sw'),function(b){
+          /* ---------- тема приложения ---------- */
+          function paintApp(d){
+            each('#seg button',function(b){b.classList.toggle('on',b.getAttribute('data-m')===DATA.m);});
+            each('#fsseg button',function(b){b.classList.toggle('on',b.getAttribute('data-f')===DATA.fs);});
+            each('#sw .sw',function(b){
               var p=b.getAttribute('data-p'),c=THEMES[p][d?'d':'l'];
               b.classList.toggle('on',p===DATA.p);
-              b.querySelector('i').style.background='linear-gradient(135deg,'+c.bg+' 50%,'+c.accent+' 50%)';
+              var i=b.querySelector('i');
+              i.style.background=c.bg;
+              i.firstChild.style.background=c.accent;
             });
           }
           function applyTheme(){
@@ -968,34 +1079,74 @@ jobs:
             for(var k in t){r.setProperty('--'+k,t[k]);}
             r.setProperty('--shadow','0 3px 12px '+(d?'rgba(0,0,0,.4)':'rgba(90,0,0,.09)'));
             r.setProperty('color-scheme',d?'dark':'light');
-            paintSheet(d);
+            r.fontSize=(16*FS[DATA.fs])+'px';
+            paintApp(d);
             if(window.Android){Android.chrome(t.bg,d);}
           }
-          function saveTheme(){if(window.Android){Android.save(DATA.p,DATA.m);}}
+          function saveApp(){if(window.Android){Android.save(DATA.p,DATA.m,DATA.fs);}}
 
-          /* ---------- шторка ---------- */
-          var bd=document.getElementById('bd'),sheet=document.getElementById('sheet');
-          function openSheet(){bd.classList.add('show');sheet.classList.add('show');}
-          function closeSheet(){var was=sheet.classList.contains('show');bd.classList.remove('show');sheet.classList.remove('show');return was;}
-          document.getElementById('themeBtn').onclick=openSheet;
-          bd.onclick=closeSheet;
-          document.getElementById('alarmBtn').onclick=function(){if(window.Android){Android.requestExact();}};
-          [].forEach.call(document.querySelectorAll('#seg button'),function(b){
-            b.onclick=function(){DATA.m=b.getAttribute('data-m');applyTheme();saveTheme();};
-          });
-          var swHtml='';
-          KEYS.forEach(function(k){swHtml+='<button class="sw" data-p="'+k+'"><i></i>'+THEMES[k].name+'</button>';});
-          document.getElementById('sw').innerHTML=swHtml;
-          [].forEach.call(document.querySelectorAll('.sw'),function(b){
-            b.onclick=function(){DATA.p=b.getAttribute('data-p');applyTheme();saveTheme();};
-          });
-
-          /* ---------- дни и уроки ---------- */
+          /* ---------- тема виджета ---------- */
           var nowDate=new Date();
           var nowDow=(nowDate.getDay()+6)%7; /* 0 = понедельник */
-          document.getElementById('date').textContent=DATA.days[nowDow]+', '+nowDate.getDate()+' '+MONTHS[nowDate.getMonth()];
+          var dayIdx=Math.min(nowDow,4);
 
-          var pager=document.getElementById('pager'),chipsEl=document.getElementById('chips');
+          function paintWidget(){
+            var t=DATA.wthemes[DATA.w],p=$('wprev');
+            p.style.background='linear-gradient(135deg,'+t.bg1+','+t.bg2+')';
+            p.style.borderColor=t.l?'rgba(0,0,0,.14)':'rgba(255,255,255,.14)';
+            p.style.color=t.text;
+            each('#wprev .wp-m',function(e){e.style.color=t.muted;});
+            each('#wprev .wp-a',function(e){e.style.color=t.acc;});
+            each('#wprev .wp-row',function(e){e.style.background=e.getAttribute('data-on')?t.acc+'40':'transparent';e.style.color=e.getAttribute('data-on')?t.acc:t.text;});
+            each('#wsw .sw',function(b){
+              var k=+b.getAttribute('data-w'),w=DATA.wthemes[k];
+              b.classList.toggle('on',k===DATA.w);
+              var i=b.querySelector('i');
+              i.style.background='linear-gradient(135deg,'+w.bg1+','+w.bg2+')';
+              i.firstChild.style.background=w.acc;
+            });
+          }
+          (function buildPreview(){
+            var L=DATA.lessons[dayIdx],h='';
+            for(var i=0;i<3&&i<L.length;i++){
+              h+='<div class="wp-row"'+(i===1?' data-on="1"':'')+'><span class="t wp-m">'+hm(DATA.bells[i][0])+'</span><span>'+esc(L[i])+'</span></div>';
+            }
+            $('wprows').innerHTML=h;
+            $('wpdate').textContent=DATA.days[dayIdx]+', '+nowDate.getDate()+' '+MONTHS[nowDate.getMonth()];
+          })();
+
+          /* ---------- настройки ---------- */
+          var setEl=$('settings');
+          function openSettings(){setEl.classList.add('show');}
+          function closeSettings(){var was=setEl.classList.contains('show');setEl.classList.remove('show');return was;}
+          $('settingsBtn').onclick=openSettings;
+          $('backBtn').onclick=closeSettings;
+          $('alarmBtn').onclick=function(){if(window.Android){Android.requestExact();}};
+
+          function showTab(t){
+            each('#tabs button',function(b){b.classList.toggle('on',b.getAttribute('data-t')===t);});
+            $('pane-app').classList.toggle('show',t==='app');
+            $('pane-widget').classList.toggle('show',t==='widget');
+          }
+          each('#tabs button',function(b){b.onclick=function(){showTab(b.getAttribute('data-t'));};});
+          showTab('app');
+
+          each('#seg button',function(b){b.onclick=function(){DATA.m=b.getAttribute('data-m');applyTheme();saveApp();};});
+          each('#fsseg button',function(b){b.onclick=function(){DATA.fs=b.getAttribute('data-f');applyTheme();saveApp();};});
+
+          var sh='';
+          KEYS.forEach(function(k){sh+='<button class="sw" data-p="'+k+'"><i><b></b></i>'+THEMES[k].name+'</button>';});
+          $('sw').innerHTML=sh;
+          each('#sw .sw',function(b){b.onclick=function(){DATA.p=b.getAttribute('data-p');applyTheme();saveApp();};});
+
+          var wh='';
+          DATA.wthemes.forEach(function(w,k){wh+='<button class="sw" data-w="'+k+'"><i><b></b></i>'+esc(w.n)+'</button>';});
+          $('wsw').innerHTML=wh;
+          each('#wsw .sw',function(b){b.onclick=function(){DATA.w=+b.getAttribute('data-w');paintWidget();if(window.Android){Android.saveWidget(DATA.w);}};});
+
+          /* ---------- дни и уроки ---------- */
+          $('date').textContent=DATA.days[nowDow]+', '+nowDate.getDate()+' '+MONTHS[nowDate.getMonth()];
+          var pager=$('pager'),chipsEl=$('chips');
           var html='',ch='';
           for(var d=0;d<5;d++){
             var L=DATA.lessons[d];
@@ -1019,13 +1170,13 @@ jobs:
             if(i!==cur){cur=i;chipList.forEach(function(c,k){c.classList.toggle('on',k===i);});}
           }
           pager.addEventListener('scroll',sync,{passive:true});
-          function goStart(){pager.scrollLeft=Math.min(nowDow,4)*pager.clientWidth;sync();}
+          function goStart(){pager.scrollLeft=dayIdx*pager.clientWidth;sync();}
           goStart();
           window.addEventListener('load',goStart);
 
           function markNow(){
             var n=new Date(),sec=n.getHours()*3600+n.getMinutes()*60+n.getSeconds(),wd=nowDow<5;
-            [].forEach.call(document.querySelectorAll('.card'),function(c){
+            each('.card',function(c){
               var d=+c.getAttribute('data-d'),i=+c.getAttribute('data-i'),b=DATA.bells[i],on=false,past=false,rem='';
               if(wd&&d===nowDow){
                 if(sec>=b[0]&&sec<b[1]){on=true;rem='до звонка '+Math.ceil((b[1]-sec)/60)+' мин';}
@@ -1041,6 +1192,7 @@ jobs:
 
           /* ---------- старт ---------- */
           applyTheme();
+          paintWidget();
           requestAnimationFrame(function(){requestAnimationFrame(function(){document.documentElement.classList.add('ready');});});
           </script>
           </body>
@@ -1092,6 +1244,249 @@ jobs:
               <background android:drawable="@drawable/ic_launcher_bg" />
               <foreground android:drawable="@drawable/ic_launcher_fg" />
           </adaptive-icon>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/java/com/example/schedule9a/WidgetThemes.kt')"
+          cat > 'app/src/main/java/com/example/schedule9a/WidgetThemes.kt' <<'FILE_END'
+          package com.example.schedule9a
+
+          import android.content.Context
+          import android.graphics.Color
+
+          /** Темы виджета. Цвета фона лежат в res/drawable/widget_bg_N.xml и row_on_N.xml. */
+          object WidgetThemes {
+              class T(
+                  val name: String, val bg1: String, val bg2: String, val text: String,
+                  val muted: String, val acc: String, val light: Boolean, val bgRes: Int, val rowRes: Int,
+              ) {
+                  val textC = Color.parseColor(text)
+                  val mutedC = Color.parseColor(muted)
+                  val accC = Color.parseColor(acc)
+              }
+
+              val all: List<T> = listOf(
+                  T("Графит", "#2A2A30", "#111114", "#FFFFFF", "#9A9AA0", "#FFFFFF", false, R.drawable.widget_bg_0, R.drawable.row_on_0),
+                  T("Полночь", "#0B0B0B", "#000000", "#FFFFFF", "#8A8A8A", "#FF6B6B", false, R.drawable.widget_bg_1, R.drawable.row_on_1),
+                  T("Бордо", "#7A0F1E", "#3A0610", "#FFEDEE", "#E0A0A6", "#FFFFFF", false, R.drawable.widget_bg_2, R.drawable.row_on_2),
+                  T("Океан", "#1E3A5F", "#0B1B33", "#FFFFFF", "#9DB6D6", "#7CC4FF", false, R.drawable.widget_bg_3, R.drawable.row_on_3),
+                  T("Фиолет", "#4B2A7A", "#1E1033", "#FFFFFF", "#BBA6DB", "#D1B3FF", false, R.drawable.widget_bg_4, R.drawable.row_on_4),
+                  T("Закат", "#F2674A", "#A82A5A", "#FFFFFF", "#FFE0D6", "#FFFFFF", false, R.drawable.widget_bg_5, R.drawable.row_on_5),
+                  T("Роза", "#C2185B", "#6A0F3A", "#FFFFFF", "#F7B6D0", "#FFFFFF", false, R.drawable.widget_bg_6, R.drawable.row_on_6),
+                  T("Янтарь", "#5A3A12", "#2A1A06", "#FFF3E0", "#D2B48C", "#FFB74D", false, R.drawable.widget_bg_7, R.drawable.row_on_7),
+                  T("Сталь", "#3A4350", "#1B2028", "#FFFFFF", "#A5B0BD", "#E3E8EE", false, R.drawable.widget_bg_8, R.drawable.row_on_8),
+                  T("Светлая", "#FFFFFF", "#EDEDF2", "#1B1B1F", "#6B6B73", "#8B0000", true, R.drawable.widget_bg_9, R.drawable.row_on_9),
+                  T("Песок", "#F7EDDD", "#E9D8BC", "#4A1410", "#8A5A45", "#8E2A1C", true, R.drawable.widget_bg_10, R.drawable.row_on_10),
+                  T("Лёд", "#E8F1FA", "#C9DDF0", "#12304F", "#5A7896", "#1565C0", true, R.drawable.widget_bg_11, R.drawable.row_on_11),
+              )
+
+              fun index(ctx: Context): Int =
+                  ctx.getSharedPreferences("ui", Context.MODE_PRIVATE).getInt("wtheme", 0).coerceIn(0, all.size - 1)
+
+              fun current(ctx: Context): T = all[index(ctx)]
+          }
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_0.xml')"
+          cat > 'app/src/main/res/drawable/widget_bg_0.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#FF2A2A30" android:endColor="#FF111114" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22FFFFFF" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_0.xml')"
+          cat > 'app/src/main/res/drawable/row_on_0.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#40FFFFFF" />
+              <corners android:radius="8dp" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_1.xml')"
+          cat > 'app/src/main/res/drawable/widget_bg_1.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#FF0B0B0B" android:endColor="#FF000000" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22FFFFFF" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_1.xml')"
+          cat > 'app/src/main/res/drawable/row_on_1.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#40FF6B6B" />
+              <corners android:radius="8dp" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_2.xml')"
+          cat > 'app/src/main/res/drawable/widget_bg_2.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#FF7A0F1E" android:endColor="#FF3A0610" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22FFFFFF" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_2.xml')"
+          cat > 'app/src/main/res/drawable/row_on_2.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#40FFFFFF" />
+              <corners android:radius="8dp" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_3.xml')"
+          cat > 'app/src/main/res/drawable/widget_bg_3.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#FF1E3A5F" android:endColor="#FF0B1B33" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22FFFFFF" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_3.xml')"
+          cat > 'app/src/main/res/drawable/row_on_3.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#407CC4FF" />
+              <corners android:radius="8dp" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_4.xml')"
+          cat > 'app/src/main/res/drawable/widget_bg_4.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#FF4B2A7A" android:endColor="#FF1E1033" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22FFFFFF" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_4.xml')"
+          cat > 'app/src/main/res/drawable/row_on_4.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#40D1B3FF" />
+              <corners android:radius="8dp" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_5.xml')"
+          cat > 'app/src/main/res/drawable/widget_bg_5.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#FFF2674A" android:endColor="#FFA82A5A" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22FFFFFF" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_5.xml')"
+          cat > 'app/src/main/res/drawable/row_on_5.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#40FFFFFF" />
+              <corners android:radius="8dp" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_6.xml')"
+          cat > 'app/src/main/res/drawable/widget_bg_6.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#FFC2185B" android:endColor="#FF6A0F3A" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22FFFFFF" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_6.xml')"
+          cat > 'app/src/main/res/drawable/row_on_6.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#40FFFFFF" />
+              <corners android:radius="8dp" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_7.xml')"
+          cat > 'app/src/main/res/drawable/widget_bg_7.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#FF5A3A12" android:endColor="#FF2A1A06" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22FFFFFF" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_7.xml')"
+          cat > 'app/src/main/res/drawable/row_on_7.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#40FFB74D" />
+              <corners android:radius="8dp" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_8.xml')"
+          cat > 'app/src/main/res/drawable/widget_bg_8.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#FF3A4350" android:endColor="#FF1B2028" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22FFFFFF" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_8.xml')"
+          cat > 'app/src/main/res/drawable/row_on_8.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#40E3E8EE" />
+              <corners android:radius="8dp" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_9.xml')"
+          cat > 'app/src/main/res/drawable/widget_bg_9.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#FFFFFFFF" android:endColor="#FFEDEDF2" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22000000" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_9.xml')"
+          cat > 'app/src/main/res/drawable/row_on_9.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#408B0000" />
+              <corners android:radius="8dp" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_10.xml')"
+          cat > 'app/src/main/res/drawable/widget_bg_10.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#FFF7EDDD" android:endColor="#FFE9D8BC" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22000000" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_10.xml')"
+          cat > 'app/src/main/res/drawable/row_on_10.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#408E2A1C" />
+              <corners android:radius="8dp" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/widget_bg_11.xml')"
+          cat > 'app/src/main/res/drawable/widget_bg_11.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#FFE8F1FA" android:endColor="#FFC9DDF0" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22000000" />
+          </shape>
+          FILE_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/row_on_11.xml')"
+          cat > 'app/src/main/res/drawable/row_on_11.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#401565C0" />
+              <corners android:radius="8dp" />
+          </shape>
           FILE_END
           mkdir -p "$(dirname 'build.gradle.kts')"
           cat > 'build.gradle.kts' <<'FILE_END'
