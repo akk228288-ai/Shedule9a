@@ -40,6 +40,9 @@ jobs:
               }
               kotlinOptions { jvmTarget = "17" }
           }
+          dependencies {
+              implementation("androidx.core:core-ktx:1.12.0")
+          }
           FILE_END
 
           cat > 'app/src/main/AndroidManifest.xml' <<'FILE_END'
@@ -90,8 +93,24 @@ jobs:
                       </intent-filter>
                       <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info_square" />
                   </receiver>
+                  <provider
+                      android:name="androidx.core.content.FileProvider"
+                      android:authorities="${applicationId}.provider"
+                      android:exported="false"
+                      android:grantUriPermissions="true">
+                      <meta-data
+                          android:name="android.support.FILE_PROVIDER_PATHS"
+                          android:resource="@xml/file_paths" />
+                  </provider>
               </application>
           </manifest>
+          FILE_END
+
+          cat > 'app/src/main/res/xml/file_paths.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <paths xmlns:android="http://schemas.android.com/apk/res/android">
+              <files-path name="images" path="." />
+          </paths>
           FILE_END
 
           cat > 'app/src/main/java/com/example/schedule9a/Schedule.kt' <<'FILE_END'
@@ -284,10 +303,12 @@ jobs:
           import android.content.ComponentName
           import android.content.Context
           import android.content.Intent
+          import android.graphics.BitmapFactory
           import android.graphics.Color
           import android.os.Build
           import android.view.View
           import android.widget.RemoteViews
+          import java.io.File
           import java.time.LocalDateTime
           import java.time.ZoneId
 
@@ -380,11 +401,23 @@ jobs:
 
                       rv.setOnClickPendingIntent(R.id.root, launchPending(ctx))
 
-                      if (th.bgRes != 0) {
-                          rv.setInt(R.id.root, "setBackgroundResource", th.bgRes)
+                      // Загрузка картинки виджета
+                      val imgFile = File(ctx.filesDir, "widget_bg_custom.png")
+                      if (imgFile.exists()) {
+                          val bmp = BitmapFactory.decodeFile(imgFile.absolutePath)
+                          if (bmp != null) {
+                              rv.setImageViewBitmap(R.id.bg_image, bmp)
+                              rv.setViewVisibility(R.id.bg_image, View.VISIBLE)
+                          }
                       } else {
-                          rv.setInt(R.id.root, "setBackgroundColor", th.bgC)
+                          rv.setViewVisibility(R.id.bg_image, View.GONE)
+                          if (th.bgRes != 0) {
+                              rv.setInt(R.id.root, "setBackgroundResource", th.bgRes)
+                          } else {
+                              rv.setInt(R.id.root, "setBackgroundColor", th.bgC)
+                          }
                       }
+
                       rv.setTextColor(R.id.label, th.mutedC)
                       rv.setTextColor(R.id.caption, th.mutedC)
                       rv.setTextColor(R.id.timer, th.accC)
@@ -479,6 +512,8 @@ jobs:
           import android.animation.ValueAnimator
           import android.annotation.SuppressLint
           import android.app.Activity
+          import android.appwidget.AppWidgetManager
+          import android.content.ComponentName
           import android.content.Intent
           import android.content.res.Configuration
           import android.graphics.Color
@@ -486,11 +521,13 @@ jobs:
           import android.os.Build
           import android.os.Bundle
           import android.provider.Settings
+          import android.util.Base64
           import android.view.View
           import android.view.WindowInsetsController
           import android.webkit.JavascriptInterface
           import android.webkit.WebSettings
           import android.webkit.WebView
+          import java.io.File
 
           class MainActivity : Activity() {
 
@@ -547,6 +584,53 @@ jobs:
                       prefs.edit().putInt("bg", c).putBoolean("dark", dark).apply()
                       runOnUiThread { animateChrome(c, dark) }
                   }
+
+                  @JavascriptInterface
+                  fun saveWidgetImage(base64: String) {
+                      runOnUiThread {
+                          try {
+                              val bytes = Base64.decode(base64.split(",")[1], Base64.DEFAULT)
+                              val file = File(filesDir, "widget_bg_custom.png")
+                              file.writeBytes(bytes)
+                              BaseWidget.updateAll(this@MainActivity)
+                          } catch (e: Exception) { e.printStackTrace() }
+                      }
+                  }
+
+                  @JavascriptInterface
+                  fun clearWidgetImage() {
+                      runOnUiThread {
+                          val file = File(filesDir, "widget_bg_custom.png")
+                          if (file.exists()) file.delete()
+                          BaseWidget.updateAll(this@MainActivity)
+                      }
+                  }
+
+                  @JavascriptInterface
+                  fun saveAppImage(base64: String) {
+                      prefs.edit().putString("app_bg_image", base64).apply()
+                      runOnUiThread {
+                          web.evaluateJavascript("document.body.style.backgroundImage = 'url($base64)'; document.body.style.backgroundSize = 'cover';", null)
+                      }
+                  }
+
+                  @JavascriptInterface
+                  fun requestPinWidget(index: Int) {
+                      runOnUiThread {
+                          val mgr = AppWidgetManager.getInstance(this@MainActivity)
+                          val cls = when(index) {
+                              0 -> TinyWidget::class.java
+                              1 -> SmallWidget::class.java
+                              2 -> MediumWidget::class.java
+                              3 -> LargeWidget::class.java
+                              else -> SquareWidget::class.java
+                          }
+                          val provider = ComponentName(this@MainActivity, cls)
+                          if (mgr.isRequestPinAppWidgetSupported) {
+                              mgr.requestPinAppWidget(provider, null, null)
+                          }
+                      }
+                  }
               }
 
               private fun js(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
@@ -580,7 +664,8 @@ jobs:
                   sb.append("\"fs\":").append(js(f)).append(",")
                   sb.append("\"sys\":").append(night).append(",")
                   sb.append("\"appCustom\":").append(prefs.getString("appcustom", "null") ?: "null").append(",")
-                  sb.append("\"wCustom\":").append(prefs.getString("wcustom", "null") ?: "null").append("}")
+                  sb.append("\"wCustom\":").append(prefs.getString("wcustom", "null") ?: "null").append(",")
+                  sb.append("\"appBgImg\":").append(js(prefs.getString("app_bg_image", "") ?: "")).append("}")
                   return sb.toString()
               }
 
@@ -648,12 +733,28 @@ jobs:
           }
           FILE_END
 
-          cat > 'app/src/main/res/layout/widget_tiny.xml' <<'FILE_END'
+          # --- layouts ---
+          # Меняем корень на FrameLayout и добавляем картинку фона
+          for f in tiny small medium large square; do
+            cat > "app/src/main/res/layout/widget_$f.xml" <<FILE_END
           <?xml version="1.0" encoding="utf-8"?>
-          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
               android:layout_width="match_parent" android:layout_height="match_parent"
-              android:orientation="vertical" android:gravity="center" android:padding="6dp"
               android:id="@+id/root" android:background="@drawable/widget_bg">
+              <ImageView
+                  android:id="@+id/bg_image"
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  android:scaleType="centerCrop"
+                  android:visibility="gone" />
+              <LinearLayout
+                  android:layout_width="match_parent" android:layout_height="match_parent"
+                  android:orientation="vertical" android:gravity="center" android:padding="6dp">
+          FILE_END
+          done
+
+          # Дописываем контент в каждый layout (немного дублируем из старого, но с правильной структурой)
+          cat >> 'app/src/main/res/layout/widget_tiny.xml' <<'FILE_END'
               <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
                   android:textColor="#9A9AA0" android:textSize="11sp" android:singleLine="true" />
               <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
@@ -662,46 +763,40 @@ jobs:
                   android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" android:visibility="gone" />
               <TextView android:id="@+id/caption" android:layout_width="wrap_content" android:layout_height="wrap_content"
                   android:textColor="#9A9AA0" android:textSize="10sp" android:singleLine="true" />
-          </LinearLayout>
+              </LinearLayout>
+          </FrameLayout>
           FILE_END
 
-          cat > 'app/src/main/res/layout/widget_small.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-              android:layout_width="match_parent" android:layout_height="match_parent"
-              android:orientation="horizontal" android:gravity="center_vertical" android:padding="8dp"
-              android:id="@+id/root" android:background="@drawable/widget_bg">
-              <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-                  android:orientation="vertical">
-                  <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                      android:textColor="#9A9AA0" android:textSize="10sp" android:paddingHorizontal="4dp" />
-                  <LinearLayout android:id="@+id/row1" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:orientation="horizontal" android:paddingHorizontal="4dp" android:paddingVertical="1dp">
-                          <TextView android:id="@+id/t1" android:layout_width="34dp" android:layout_height="wrap_content"
+          cat >> 'app/src/main/res/layout/widget_small.xml' <<'FILE_END'
+              <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                  android:orientation="horizontal" android:gravity="center_vertical">
+                  <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+                      android:orientation="vertical">
+                      <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                          android:textColor="#9A9AA0" android:textSize="10sp" android:paddingHorizontal="4dp" />
+                      <LinearLayout android:id="@+id/row1" android:layout_width="match_parent" android:layout_height="wrap_content"
+                              android:orientation="horizontal" android:paddingHorizontal="4dp" android:paddingVertical="1dp">
+                              <TextView android:id="@+id/t1" android:layout_width="34dp" android:layout_height="wrap_content"
+                                  android:textColor="#9A9AA0" android:textSize="10sp" />
+                              <TextView android:id="@+id/s1" android:layout_width="match_parent" android:layout_height="wrap_content"
+                                  android:textColor="#FFFFFF" android:textSize="13sp" android:singleLine="true" android:ellipsize="end" />
+                          </LinearLayout>
+                  </LinearLayout>
+                      <LinearLayout android:layout_width="wrap_content" android:layout_height="match_parent"
+                          android:orientation="vertical" android:gravity="center_vertical|end" android:paddingStart="6dp">
+                          <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                              android:textColor="#FFFFFF" android:textSize="20sp" android:textStyle="bold" />
+                          <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                              android:textColor="#FFFFFF" android:textSize="20sp" android:textStyle="bold" android:visibility="gone" />
+                          <TextView android:id="@+id/caption" android:layout_width="wrap_content" android:layout_height="wrap_content"
                               android:textColor="#9A9AA0" android:textSize="10sp" />
-                          <TextView android:id="@+id/s1" android:layout_width="match_parent" android:layout_height="wrap_content"
-                              android:textColor="#FFFFFF" android:textSize="13sp" android:singleLine="true" android:ellipsize="end" />
                       </LinearLayout>
               </LinearLayout>
-                  <LinearLayout android:layout_width="wrap_content" android:layout_height="match_parent"
-                      android:orientation="vertical" android:gravity="center_vertical|end" android:paddingStart="6dp">
-                      <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="20sp" android:textStyle="bold" />
-                      <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="20sp" android:textStyle="bold" android:visibility="gone" />
-                      <TextView android:id="@+id/caption" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="10sp" />
-                  </LinearLayout>
-          </LinearLayout>
+              </LinearLayout>
+          </FrameLayout>
           FILE_END
 
-          cat > 'app/src/main/res/layout/widget_medium.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-              android:layout_width="match_parent" android:layout_height="match_parent"
-              android:orientation="vertical" android:padding="8dp"
-              android:id="@+id/root" android:background="@drawable/widget_bg">
-
+          cat >> 'app/src/main/res/layout/widget_medium.xml' <<'FILE_END'
               <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                   android:orientation="horizontal" android:layout_marginBottom="2dp">
                   <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
@@ -709,10 +804,8 @@ jobs:
                   <TextView android:id="@+id/date" android:layout_width="wrap_content" android:layout_height="wrap_content"
                       android:textColor="#9A9AA0" android:textSize="10sp" android:layout_gravity="bottom" />
               </LinearLayout>
-
               <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
                   android:orientation="horizontal">
-
                   <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1.25"
                       android:orientation="vertical">
                       <LinearLayout android:id="@+id/row1" android:layout_width="match_parent" android:layout_height="wrap_content"
@@ -737,7 +830,6 @@ jobs:
                               android:textColor="#FFFFFF" android:textSize="12sp" android:singleLine="true" android:ellipsize="end" />
                       </LinearLayout>
                   </LinearLayout>
-
                   <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
                       android:orientation="vertical" android:gravity="center_vertical" android:paddingStart="6dp">
                       <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
@@ -750,16 +842,11 @@ jobs:
                           android:textColor="#9A9AA0" android:textSize="11sp" />
                   </LinearLayout>
               </LinearLayout>
-          </LinearLayout>
+              </LinearLayout>
+          </FrameLayout>
           FILE_END
 
-          cat > 'app/src/main/res/layout/widget_large.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-              android:layout_width="match_parent" android:layout_height="match_parent"
-              android:orientation="vertical" android:padding="10dp"
-              android:id="@+id/root" android:background="@drawable/widget_bg">
-
+          cat >> 'app/src/main/res/layout/widget_large.xml' <<'FILE_END'
               <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                   android:orientation="horizontal" android:layout_marginBottom="4dp">
                   <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
@@ -767,10 +854,8 @@ jobs:
                   <TextView android:id="@+id/date" android:layout_width="wrap_content" android:layout_height="wrap_content"
                       android:textColor="#9A9AA0" android:textSize="10sp" android:layout_gravity="bottom" />
               </LinearLayout>
-
               <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
                   android:orientation="horizontal">
-
                   <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1.25"
                       android:orientation="vertical">
                       <LinearLayout android:id="@+id/row1" android:layout_width="match_parent" android:layout_height="wrap_content"
@@ -823,7 +908,6 @@ jobs:
                               android:textColor="#FFFFFF" android:textSize="12sp" android:singleLine="true" android:ellipsize="end" />
                       </LinearLayout>
                   </LinearLayout>
-
                   <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
                       android:orientation="vertical" android:gravity="center_vertical" android:paddingStart="6dp">
                       <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
@@ -836,15 +920,11 @@ jobs:
                           android:textColor="#9A9AA0" android:textSize="11sp" />
                   </LinearLayout>
               </LinearLayout>
-          </LinearLayout>
+              </LinearLayout>
+          </FrameLayout>
           FILE_END
 
-          cat > 'app/src/main/res/layout/widget_square.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-              android:layout_width="match_parent" android:layout_height="match_parent"
-              android:orientation="vertical" android:padding="8dp"
-              android:id="@+id/root" android:background="@drawable/widget_bg">
+          cat >> 'app/src/main/res/layout/widget_square.xml' <<'FILE_END'
               <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                   android:orientation="horizontal" android:gravity="center_vertical" android:layout_marginBottom="2dp"
                   android:paddingHorizontal="3dp">
@@ -912,7 +992,8 @@ jobs:
                           android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
                   </LinearLayout>
               </LinearLayout>
-          </LinearLayout>
+              </LinearLayout>
+          </FrameLayout>
           FILE_END
 
           bg1=("#2A2A30" "#0B0B0B" "#7A0F1E" "#1E3A5F" "#4B2A7A" "#F2674A" "#C2185B" "#5A3A12" "#3A4350" "#FFFFFF" "#F7EDDD" "#E8F1FA")
@@ -932,7 +1013,6 @@ jobs:
               <stroke android:width="1dp" android:color="#22FFFFFF" />
           </shape>
           FILE_END
-
           cat > 'app/src/main/res/drawable/row_on.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
@@ -940,14 +1020,12 @@ jobs:
               <corners android:radius="8dp" />
           </shape>
           FILE_END
-
           cat > 'app/src/main/res/drawable/ic_launcher_bg.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <solid android:color="#FF000000" />
           </shape>
           FILE_END
-
           cat > 'app/src/main/res/drawable/ic_launcher_fg.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
@@ -961,7 +1039,6 @@ jobs:
               <path android:fillColor="#EF9A9A" android:pathData="M44,62 L62,62 L62,65 L44,65 Z"/>
           </vector>
           FILE_END
-
           cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
           <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
@@ -976,7 +1053,6 @@ jobs:
               <foreground android:drawable="@drawable/ic_launcher_fg" />
           </adaptive-icon>
           FILE_END
-
           cat > 'app/src/main/res/values/strings.xml' <<'FILE_END'
           <resources>
               <string name="app_name">Расписание</string>
@@ -987,7 +1063,6 @@ jobs:
               <string name="w_square">Расписание: 2×2</string>
           </resources>
           FILE_END
-
           cat > 'app/src/main/res/xml/widget_info_tiny.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
           <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
@@ -1055,7 +1130,7 @@ jobs:
           :root{--bg:#FBF1F1;--card:#FFFFFF;--text:#7F0000;--muted:#A65A5A;--accent:#8B0000;--on:#FFFFFF;--line:#EBD5D5;--shadow:0 3px 12px rgba(90,0,0,.09)}
           *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
           html{font-size:16px;-webkit-text-size-adjust:100%}
-          html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,'Roboto',sans-serif}
+          html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,'Roboto',sans-serif;background-size:cover;background-position:center;}
           body{display:flex;flex-direction:column}
           button{font-family:inherit}
           input,label{font-family:inherit}
@@ -1140,6 +1215,23 @@ jobs:
           .lesson-row input[type=text]{flex:1;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-family:inherit;font-size:.9rem}
           .bell-row input[type=time]{flex:1;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-family:inherit;font-size:.9rem}
           .row-del{width:40px;height:40px;flex:none;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-size:1rem}
+
+          /* Стили для шторки и редактора */
+          .overlay{position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.5);z-index:8;display:none;opacity:0;transition:opacity .3s}
+          .overlay.show{display:block;opacity:1}
+          .bottom-sheet{position:fixed;left:0;right:0;bottom:-100%;background:var(--bg);z-index:9;border-radius:24px 24px 0 0;padding:20px;transition:bottom .3s;display:flex;flex-direction:column;gap:12px}
+          .bottom-sheet.show{bottom:0}
+          .bs-title{font-size:1.1rem;font-weight:800;margin-bottom:10px;text-align:center}
+          .bs-btn{padding:15px;background:var(--card);border:1px solid var(--line);border-radius:16px;color:var(--text);font-size:1rem;font-weight:700}
+          
+          .editor-wrap{position:fixed;left:0;top:0;right:0;bottom:0;background:#000;z-index:20;display:none;flex-direction:column}
+          .editor-wrap.show{display:flex}
+          .editor-canvas{flex:1;position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center}
+          .editor-img{max-width:100%;max-height:100%;touch-action:none;user-select:none;-webkit-user-drag:none}
+          .editor-bar{padding:15px;display:flex;gap:10px;background:#111}
+          .editor-bar button{flex:1;padding:12px;border:0;border-radius:12px;font-weight:700;font-size:1rem}
+          .btn-save{background:#4CAF50;color:#fff}
+          .btn-cancel{background:#333;color:#fff}
           </style>
           </head>
           <body>
@@ -1176,7 +1268,6 @@ jobs:
                     <button data-m="light">Светлая</button>
                     <button data-m="dark">Тёмная</button>
                   </div>
-                  <div class="hint">«Авто» следует системной теме телефона.</div>
                 </div>
                 <div class="group">
                   <h2>Тема приложения</h2>
@@ -1197,6 +1288,11 @@ jobs:
                   </div>
                 </div>
                 <div class="group">
+                  <h2>Фон приложения</h2>
+                  <button class="row-btn" onclick="openImageEditor('app')">🖼️ Выбрать картинку</button>
+                  <button class="row-btn" style="margin-top:8px;color:#d33" onclick="clearAppImage()">Сбросить фон</button>
+                </div>
+                <div class="group">
                   <h2>Размер текста</h2>
                   <div class="seg" id="fsseg">
                     <button data-f="s">Мелкий</button>
@@ -1204,13 +1300,19 @@ jobs:
                     <button data-f="l">Крупный</button>
                   </div>
                 </div>
-                <div class="group">
-                  <h2>Виджет</h2>
-                  <button class="row-btn" id="alarmBtn">⏰ Разрешить точные будильники</button>
-                  <div class="hint">Нужно на Android 12+, чтобы таймер на виджете переключался ровно по звонку.</div>
-                </div>
               </div>
               <div class="spane" id="pane-widget">
+                <div class="group">
+                  <h2>Создать виджет</h2>
+                  <button class="row-btn" style="background:var(--accent);color:var(--on);border:0" onclick="showPinSheet()">➕ Добавить виджет на экран</button>
+                  <div class="hint">Выберите размер, и виджет появится на рабочем столе.</div>
+                </div>
+                <div class="group">
+                  <h2>Редактор виджета</h2>
+                  <button class="row-btn" onclick="openImageEditor('widget')">🖼️ Выбрать картинку и настроить</button>
+                  <button class="row-btn" style="margin-top:8px;color:#d33" onclick="clearWidgetImage()">Сбросить картинку</button>
+                  <div class="hint">Двигайте, вращайте и меняйте размер пальцем в открывшемся редакторе.</div>
+                </div>
                 <div class="group">
                   <h2>Предпросмотр</h2>
                   <div class="wprev" id="wprev">
@@ -1242,7 +1344,6 @@ jobs:
                       <label>Текст <input type="color" id="wText" value="#FFFFFF"></label>
                     </div>
                   </div>
-                  <div class="hint">Применяется к виджетам на рабочем столе сразу после выбора.</div>
                 </div>
               </div>
               <div class="spane" id="pane-schedule">
@@ -1262,7 +1363,7 @@ jobs:
                   <button class="row-btn" id="addLessonBtn" style="margin-top:8px">+ Урок</button>
                 </div>
                 <div class="group">
-                  <h2>Звонки (общие для всех дней)</h2>
+                  <h2>Звонки</h2>
                   <div id="bellList"></div>
                   <button class="row-btn" id="addBellBtn" style="margin-top:8px">+ Звонок</button>
                 </div>
@@ -1271,8 +1372,39 @@ jobs:
             </div>
           </div>
 
+          <!-- Модальные окна -->
+          <div class="overlay" id="overlay" onclick="closeAllModals()"></div>
+          
+          <div class="bottom-sheet" id="pinSheet">
+            <div class="bs-title">Выберите размер виджета</div>
+            <button class="bs-btn" onclick="pinWidget(0)">Таймер (2x1)</button>
+            <button class="bs-btn" onclick="pinWidget(1)">Один урок (3x1)</button>
+            <button class="bs-btn" onclick="pinWidget(2)">Три урока (4x2)</button>
+            <button class="bs-btn" onclick="pinWidget(3)">Весь день (4x3)</button>
+            <button class="bs-btn" onclick="pinWidget(4)">Квадрат (2x2)</button>
+          </div>
+
+          <div class="editor-wrap" id="editorWrap">
+            <div class="editor-canvas" id="editorCanvas">
+              <img id="editImg" class="editor-img" src="" style="display:none">
+              <div id="editHint" style="color:#fff;font-size:1.1rem;text-align:center;padding:20px">
+                Выберите картинку из галереи, затем двигайте её пальцем, крутите и меняйте размер
+              </div>
+            </div>
+            <div class="editor-bar">
+              <button class="btn-cancel" onclick="closeEditor()">Отмена</button>
+              <button class="btn-save" onclick="saveEditor()">Сохранить</button>
+            </div>
+          </div>
+
+          <input type="file" id="fileInput" accept="image/*" style="display:none">
+
           <script>
           var DATA = __DATA__;
+          
+          if (DATA.appBgImg) {
+            document.body.style.backgroundImage = "url(" + DATA.appBgImg + ")";
+          }
 
           function P(bg,card,text,muted,acc,line){return {bg:bg,card:card,text:text,muted:muted,accent:acc,on:'#FFFFFF',line:line};}
           var THEMES = {
@@ -1314,81 +1446,37 @@ jobs:
           if (DATA.appCustom) { try { appAccent = DATA.appCustom.accent || appAccent; appBgColor = DATA.appCustom.bg || appBgColor; appTextColor = DATA.appCustom.text || appTextColor; } catch(e){} }
           if (DATA.wCustom) { try { wAccent = DATA.wCustom.accent || wAccent; wBgColor = DATA.wCustom.bg || wBgColor; wTextColor = DATA.wCustom.text || wTextColor; } catch(e){} }
 
-          function saveAppCustom() {
-            if (!window.Android) return;
-            var c = {
-              bg: appBgColor, accent: appAccent, text: appTextColor,
-              card: mixColor(appBgColor,'#FFFFFF',0.06),
-              muted: mixColor(appTextColor, appBgColor, 0.5),
-              on: luminance(appAccent) > 140 ? '#000000' : '#FFFFFF',
-              line: mixColor(appTextColor, appBgColor, 0.15)
-            };
-            Android.saveAppCustom(JSON.stringify(c));
-            DATA.appCustom = c;
-          }
-          function saveWidgetCustom() {
-            if (!window.Android) return;
-            var c = { bg: wBgColor, text: wTextColor, accent: wAccent };
-            Android.saveWidgetCustom(JSON.stringify(c));
-            DATA.wCustom = c;
-          }
-          function getAppTheme(d) {
-            if (DATA.p === 'custom' && DATA.appCustom) return DATA.appCustom;
-            return THEMES[DATA.p] ? THEMES[DATA.p][d?'d':'l'] : THEMES.bordo[d?'d':'l'];
-          }
-          function getWidgetTheme() {
-            if (DATA.w === 12 && DATA.wCustom) {
-              var c = DATA.wCustom;
-              return { n:'Своя', bg1:c.bg, bg2:darkenColor(c.bg,0.5), text:c.text,
-                       muted:mixColor(c.text,c.bg,0.5), acc:c.accent, l:luminance(c.bg)>140 };
-            }
-            return DATA.wthemes[DATA.w] || DATA.wthemes[0];
-          }
+          function saveAppCustom() { if (!window.Android) return; var c = { bg: appBgColor, accent: appAccent, text: appTextColor, card: mixColor(appBgColor,'#FFFFFF',0.06), muted: mixColor(appTextColor, appBgColor, 0.5), on: luminance(appAccent) > 140 ? '#000000' : '#FFFFFF', line: mixColor(appTextColor, appBgColor, 0.15) }; Android.saveAppCustom(JSON.stringify(c)); DATA.appCustom = c; }
+          function saveWidgetCustom() { if (!window.Android) return; var c = { bg: wBgColor, text: wTextColor, accent: wAccent }; Android.saveWidgetCustom(JSON.stringify(c)); DATA.wCustom = c; }
+          function getAppTheme(d) { if (DATA.p === 'custom' && DATA.appCustom) return DATA.appCustom; return THEMES[DATA.p] ? THEMES[DATA.p][d?'d':'l'] : THEMES.bordo[d?'d':'l']; }
+          function getWidgetTheme() { if (DATA.w === 12 && DATA.wCustom) { var c = DATA.wCustom; return { n:'Своя', bg1:c.bg, bg2:darkenColor(c.bg,0.5), text:c.text, muted:mixColor(c.text,c.bg,0.5), acc:c.accent, l:luminance(c.bg)>140 }; } return DATA.wthemes[DATA.w] || DATA.wthemes[0]; }
 
           function makeWheel(canvas, vSlider, preview, hexInput, initialHex, onChange) {
-            var size = canvas.width, cx = size/2, cy = size/2, r = size/2 - 2;
-            var ctx = canvas.getContext('2d');
-            var h=0, s=1, v=1;
-            function setFromHex(hex) {
-              var rgb = hex2rgb(hex), hsv = rgb2hsv(rgb[0],rgb[1],rgb[2]);
-              h = hsv[0]; s = hsv[1]; v = hsv[2]; vSlider.value = v*100;
-            }
+            var size = canvas.width, cx = size/2, cy = size/2, r = size/2 - 2; var ctx = canvas.getContext('2d'); var h=0, s=1, v=1;
+            function setFromHex(hex) { var rgb = hex2rgb(hex), hsv = rgb2hsv(rgb[0],rgb[1],rgb[2]); h = hsv[0]; s = hsv[1]; v = hsv[2]; vSlider.value = v*100; }
             function currentHex() { var rgb = hsv2rgb(h,s,v); return rgb2hex(rgb[0],rgb[1],rgb[2]); }
             function draw() {
               var img = ctx.createImageData(size,size);
               for (var y=0;y<size;y++) for (var x=0;x<size;x++) {
                 var dx=x-cx, dy=y-cy, dist=Math.sqrt(dx*dx+dy*dy), idx=(y*size+x)*4;
                 if (dist > r) { img.data[idx+3]=0; continue; }
-                var hue=(Math.atan2(dy,dx)*180/Math.PI+360)%360;
-                var sat=dist/r, c=hsv2rgb(hue,sat,1);
+                var hue=(Math.atan2(dy,dx)*180/Math.PI+360)%360; var sat=dist/r, c=hsv2rgb(hue,sat,1);
                 img.data[idx]=c[0]; img.data[idx+1]=c[1]; img.data[idx+2]=c[2]; img.data[idx+3]=255;
               }
               ctx.putImageData(img,0,0);
               var ang=h*Math.PI/180, d=s*r, px=cx+Math.cos(ang)*d, py=cy+Math.sin(ang)*d;
-              ctx.beginPath(); ctx.arc(px,py,8,0,Math.PI*2);
-              ctx.strokeStyle = v>0.5?'#000':'#fff'; ctx.lineWidth=2; ctx.stroke();
-              ctx.beginPath(); ctx.arc(px,py,5,0,Math.PI*2);
-              ctx.strokeStyle = v>0.5?'#fff':'#000'; ctx.lineWidth=1.5; ctx.stroke();
+              ctx.beginPath(); ctx.arc(px,py,8,0,Math.PI*2); ctx.strokeStyle = v>0.5?'#000':'#fff'; ctx.lineWidth=2; ctx.stroke();
+              ctx.beginPath(); ctx.arc(px,py,5,0,Math.PI*2); ctx.strokeStyle = v>0.5?'#fff':'#000'; ctx.lineWidth=1.5; ctx.stroke();
             }
-            function update() {
-              var hex = currentHex();
-              preview.style.background = hex;
-              hexInput.value = hex;
-              onChange(hex);
-            }
+            function update() { var hex = currentHex(); preview.style.background = hex; hexInput.value = hex; onChange(hex); }
             function fromHSV() { update(); draw(); }
             canvas.addEventListener('click', function(e) {
-              var rect=canvas.getBoundingClientRect();
-              var x=(e.clientX-rect.left)*size/rect.width, y=(e.clientY-rect.top)*size/rect.height;
-              var dx=x-cx, dy=y-cy, dist=Math.sqrt(dx*dx+dy*dy);
-              if (dist > r) return;
+              var rect=canvas.getBoundingClientRect(); var x=(e.clientX-rect.left)*size/rect.width, y=(e.clientY-rect.top)*size/rect.height;
+              var dx=x-cx, dy=y-cy, dist=Math.sqrt(dx*dx+dy*dy); if (dist > r) return;
               h=(Math.atan2(dy,dx)*180/Math.PI+360)%360; s=Math.min(1,dist/r); fromHSV();
             });
             vSlider.addEventListener('input', function(){ v=+vSlider.value/100; fromHSV(); });
-            hexInput.addEventListener('change', function(){
-              var hx=hexInput.value.trim();
-              if (/^#[0-9a-fA-F]{6}$/.test(hx)) { setFromHex(hx); draw(); onChange(currentHex()); }
-            });
+            hexInput.addEventListener('change', function(){ var hx=hexInput.value.trim(); if (/^#[0-9a-fA-F]{6}$/.test(hx)) { setFromHex(hx); draw(); onChange(currentHex()); } });
             setFromHex(initialHex); draw(); update();
           }
 
@@ -1396,17 +1484,9 @@ jobs:
             each('#seg button', function(b){ b.classList.toggle('on', b.getAttribute('data-m')===DATA.m); });
             each('#fsseg button', function(b){ b.classList.toggle('on', b.getAttribute('data-f')===DATA.fs); });
             each('#sw .sw', function(b) {
-              var p = b.getAttribute('data-p');
-              b.classList.toggle('on', p===DATA.p);
-              var i = b.querySelector('i');
-              if (p === 'custom' && DATA.appCustom) {
-                i.style.background = DATA.appCustom.bg;
-                i.firstChild.style.background = DATA.appCustom.accent;
-              } else if (THEMES[p]) {
-                var c = THEMES[p][d?'d':'l'];
-                i.style.background = c.bg;
-                i.firstChild.style.background = c.accent;
-              }
+              var p = b.getAttribute('data-p'); b.classList.toggle('on', p===DATA.p); var i = b.querySelector('i');
+              if (p === 'custom' && DATA.appCustom) { i.style.background = DATA.appCustom.bg; i.firstChild.style.background = DATA.appCustom.accent; }
+              else if (THEMES[p]) { var c = THEMES[p][d?'d':'l']; i.style.background = c.bg; i.firstChild.style.background = c.accent; }
             });
             $('customAppBox').style.display = DATA.p === 'custom' ? 'block' : 'none';
           }
@@ -1414,251 +1494,253 @@ jobs:
             var d = isDark(), t = getAppTheme(d), r = document.documentElement.style;
             for (var k in t) { r.setProperty('--'+k, t[k]); }
             r.setProperty('--shadow', '0 3px 12px ' + (d?'rgba(0,0,0,.4)':'rgba(90,0,0,.09)'));
-            r.setProperty('color-scheme', d?'dark':'light');
-            r.fontSize = (16*FS[DATA.fs])+'px';
-            paintApp(d);
+            r.setProperty('color-scheme', d?'dark':'light'); r.fontSize = (16*FS[DATA.fs])+'px'; paintApp(d);
             if (window.Android) { Android.chrome(t.bg, d); }
           }
           function saveApp(){ if (window.Android) Android.save(DATA.p, DATA.m, DATA.fs); }
 
-          var nowDate = new Date();
-          var nowDow = (nowDate.getDay()+6)%7;
-          var dayIdx = Math.min(nowDow, 4);
+          var nowDate = new Date(); var nowDow = (nowDate.getDay()+6)%7; var dayIdx = Math.min(nowDow, 4);
 
           function paintWidget() {
             var t = getWidgetTheme(), p = $('wprev');
             p.style.background = 'linear-gradient(135deg,'+t.bg1+','+t.bg2+')';
-            p.style.borderColor = t.l ? 'rgba(0,0,0,.14)' : 'rgba(255,255,255,.14)';
-            p.style.color = t.text;
-            each('#wprev .wp-m', function(e){ e.style.color = t.muted; });
-            each('#wprev .wp-a', function(e){ e.style.color = t.acc; });
-            each('#wprev .wp-row', function(e) {
-              e.style.background = e.getAttribute('data-on') ? t.acc+'40' : 'transparent';
-              e.style.color = e.getAttribute('data-on') ? t.acc : t.text;
-            });
+            p.style.borderColor = t.l ? 'rgba(0,0,0,.14)' : 'rgba(255,255,255,.14)'; p.style.color = t.text;
+            each('#wprev .wp-m', function(e){ e.style.color = t.muted; }); each('#wprev .wp-a', function(e){ e.style.color = t.acc; });
+            each('#wprev .wp-row', function(e) { e.style.background = e.getAttribute('data-on') ? t.acc+'40' : 'transparent'; e.style.color = e.getAttribute('data-on') ? t.acc : t.text; });
             each('#wsw .sw', function(b) {
-              var k = +b.getAttribute('data-w');
-              b.classList.toggle('on', k === DATA.w);
-              var i = b.querySelector('i');
-              if (k === 12 && DATA.wCustom) {
-                i.style.background = 'linear-gradient(135deg,'+DATA.wCustom.bg+','+darkenColor(DATA.wCustom.bg,0.5)+')';
-                i.firstChild.style.background = DATA.wCustom.accent;
-              } else if (DATA.wthemes[k]) {
-                var w = DATA.wthemes[k];
-                i.style.background = 'linear-gradient(135deg,'+w.bg1+','+w.bg2+')';
-                i.firstChild.style.background = w.acc;
-              }
+              var k = +b.getAttribute('data-w'); b.classList.toggle('on', k === DATA.w); var i = b.querySelector('i');
+              if (k === 12 && DATA.wCustom) { i.style.background = 'linear-gradient(135deg,'+DATA.wCustom.bg+','+darkenColor(DATA.wCustom.bg,0.5)+')'; i.firstChild.style.background = DATA.wCustom.accent; }
+              else if (DATA.wthemes[k]) { var w = DATA.wthemes[k]; i.style.background = 'linear-gradient(135deg,'+w.bg1+','+w.bg2+')'; i.firstChild.style.background = w.acc; }
             });
             $('customWBox').style.display = DATA.w === 12 ? 'block' : 'none';
           }
 
           (function buildPreview(){
-            var L = DATA.lessons[dayIdx] || [];
-            var h = '';
-            for (var i=0;i<3&&i<L.length;i++) {
-              var b = DATA.bells[i]; if (!b) continue;
-              h += '<div class="wp-row"'+(i===1?' data-on="1"':'')+'><span class="t wp-m">'+hm(b[0])+'</span><span>'+esc(L[i])+'</span></div>';
-            }
-            $('wprows').innerHTML = h;
-            $('wpdate').textContent = DATA.days[dayIdx]+', '+nowDate.getDate()+' '+MONTHS[nowDate.getMonth()];
+            var L = DATA.lessons[dayIdx] || []; var h = '';
+            for (var i=0;i<3&&i<L.length;i++) { var b = DATA.bells[i]; if (!b) continue; h += '<div class="wp-row"'+(i===1?' data-on="1"':'')+'><span class="t wp-m">'+hm(b[0])+'</span><span>'+esc(L[i])+'</span></div>'; }
+            $('wprows').innerHTML = h; $('wpdate').textContent = DATA.days[dayIdx]+', '+nowDate.getDate()+' '+MONTHS[nowDate.getMonth()];
           })();
 
           var setEl = $('settings');
           function openSettings(){ setEl.classList.add('show'); }
           function closeSettings(){ var was = setEl.classList.contains('show'); setEl.classList.remove('show'); return was; }
-          $('settingsBtn').onclick = openSettings;
-          $('backBtn').onclick = closeSettings;
-          $('alarmBtn').onclick = function(){ if (window.Android) Android.requestExact(); };
+          $('settingsBtn').onclick = openSettings; $('backBtn').onclick = closeSettings;
 
           function showTab(t) {
             each('#tabs button', function(b){ b.classList.toggle('on', b.getAttribute('data-t')===t); });
-            $('pane-app').classList.toggle('show', t==='app');
-            $('pane-widget').classList.toggle('show', t==='widget');
-            $('pane-schedule').classList.toggle('show', t==='schedule');
+            $('pane-app').classList.toggle('show', t==='app'); $('pane-widget').classList.toggle('show', t==='widget'); $('pane-schedule').classList.toggle('show', t==='schedule');
           }
-          each('#tabs button', function(b){ b.onclick = function(){ showTab(b.getAttribute('data-t')); }; });
-          showTab('app');
+          each('#tabs button', function(b){ b.onclick = function(){ showTab(b.getAttribute('data-t')); }; }); showTab('app');
 
           each('#seg button', function(b){ b.onclick = function(){ DATA.m = b.getAttribute('data-m'); applyTheme(); saveApp(); }; });
           each('#fsseg button', function(b){ b.onclick = function(){ DATA.fs = b.getAttribute('data-f'); applyTheme(); saveApp(); }; });
 
-          var sh = '';
-          KEYS.forEach(function(k){ sh += '<button class="sw" data-p="'+k+'"><i><b></b></i>'+THEMES[k].name+'</button>'; });
-          sh += '<button class="sw" data-p="custom"><i><b></b></i>Своя</button>';
-          $('sw').innerHTML = sh;
-          each('#sw .sw', function(b){
-            b.onclick = function(){
-              DATA.p = b.getAttribute('data-p');
-              applyTheme();
-              saveApp();
-            };
-          });
+          var sh = ''; KEYS.forEach(function(k){ sh += '<button class="sw" data-p="'+k+'"><i><b></b></i>'+THEMES[k].name+'</button>'; }); sh += '<button class="sw" data-p="custom"><i><b></b></i>Своя</button>';
+          $('sw').innerHTML = sh; each('#sw .sw', function(b){ b.onclick = function(){ DATA.p = b.getAttribute('data-p'); applyTheme(); saveApp(); }; });
 
-          var wh = '';
-          DATA.wthemes.forEach(function(w,k){ wh += '<button class="sw" data-w="'+k+'"><i><b></b></i>'+esc(w.n)+'</button>'; });
-          wh += '<button class="sw" data-w="12"><i><b></b></i>Своя</button>';
-          $('wsw').innerHTML = wh;
-          each('#wsw .sw', function(b){
-            b.onclick = function(){
-              DATA.w = +b.getAttribute('data-w');
-              paintWidget();
-              if (window.Android) Android.saveWidget(DATA.w);
-            };
-          });
+          var wh = ''; DATA.wthemes.forEach(function(w,k){ wh += '<button class="sw" data-w="'+k+'"><i><b></b></i>'+esc(w.n)+'</button>'; }); wh += '<button class="sw" data-w="12"><i><b></b></i>Своя</button>';
+          $('wsw').innerHTML = wh; each('#wsw .sw', function(b){ b.onclick = function(){ DATA.w = +b.getAttribute('data-w'); paintWidget(); if (window.Android) Android.saveWidget(DATA.w); }; });
 
-          $('appBg').value = appBgColor;
-          $('appText').value = appTextColor;
-          $('hexApp').value = appAccent.toUpperCase();
-          $('wBg').value = wBgColor;
-          $('wText').value = wTextColor;
-          $('hexW').value = wAccent.toUpperCase();
+          $('appBg').value = appBgColor; $('appText').value = appTextColor; $('hexApp').value = appAccent.toUpperCase();
+          $('wBg').value = wBgColor; $('wText').value = wTextColor; $('hexW').value = wAccent.toUpperCase();
 
-          makeWheel($('wheelApp'), $('vApp'), $('prevApp'), $('hexApp'), appAccent, function(hex){
-            appAccent = hex;
-            saveAppCustom();
-            if (DATA.p === 'custom') applyTheme();
-          });
-          makeWheel($('wheelW'), $('vW'), $('prevW'), $('hexW'), wAccent, function(hex){
-            wAccent = hex;
-            saveWidgetCustom();
-            if (DATA.w === 12) paintWidget();
-          });
+          makeWheel($('wheelApp'), $('vApp'), $('prevApp'), $('hexApp'), appAccent, function(hex){ appAccent = hex; saveAppCustom(); if (DATA.p === 'custom') applyTheme(); });
+          makeWheel($('wheelW'), $('vW'), $('prevW'), $('hexW'), wAccent, function(hex){ wAccent = hex; saveWidgetCustom(); if (DATA.w === 12) paintWidget(); });
           $('appBg').onchange = function(){ appBgColor = $('appBg').value; saveAppCustom(); if (DATA.p === 'custom') applyTheme(); };
           $('appText').onchange = function(){ appTextColor = $('appText').value; saveAppCustom(); if (DATA.p === 'custom') applyTheme(); };
           $('wBg').onchange = function(){ wBgColor = $('wBg').value; saveWidgetCustom(); if (DATA.w === 12) paintWidget(); };
           $('wText').onchange = function(){ wTextColor = $('wText').value; saveWidgetCustom(); if (DATA.w === 12) paintWidget(); };
 
-          var editDay = 0;
-          var editLessons = JSON.parse(JSON.stringify(DATA.lessons));
-          var editBells = JSON.parse(JSON.stringify(DATA.bells));
-          while (editLessons.length < 5) editLessons.push([]);
-
+          var editDay = 0; var editLessons = JSON.parse(JSON.stringify(DATA.lessons)); var editBells = JSON.parse(JSON.stringify(DATA.bells)); while (editLessons.length < 5) editLessons.push([]);
           function renderLessons() {
             var list = editLessons[editDay] || [];
-            var html = list.map(function(l, i){
-              return '<div class="lesson-row"><input type="text" data-i="'+i+'" value="'+esc(l)+'" class="lesson-in"><button class="row-del lesson-del" data-i="'+i+'">✕</button></div>';
-            }).join('');
+            var html = list.map(function(l, i){ return '<div class="lesson-row"><input type="text" data-i="'+i+'" value="'+esc(l)+'" class="lesson-in"><button class="row-del lesson-del" data-i="'+i+'">✕</button></div>'; }).join('');
             if (!html) html = '<div class="hint" style="text-align:center;margin:10px 0">Нет уроков</div>';
             $('lessonList').innerHTML = html;
-            each('#lessonList .lesson-in', function(inp){
-              inp.oninput = function(){ editLessons[editDay][+inp.getAttribute('data-i')] = inp.value; };
-            });
-            each('#lessonList .lesson-del', function(btn){
-              btn.onclick = function(){ editLessons[editDay].splice(+btn.getAttribute('data-i'), 1); renderLessons(); };
-            });
+            each('#lessonList .lesson-in', function(inp){ inp.oninput = function(){ editLessons[editDay][+inp.getAttribute('data-i')] = inp.value; }; });
+            each('#lessonList .lesson-del', function(btn){ btn.onclick = function(){ editLessons[editDay].splice(+btn.getAttribute('data-i'), 1); renderLessons(); }; });
           }
           function renderBells() {
-            var html = editBells.map(function(b, i){
-              return '<div class="bell-row"><input type="time" data-i="'+i+'" data-k="s" value="'+hm(b[0])+'" class="bell-in"><span style="color:var(--muted)">—</span><input type="time" data-i="'+i+'" data-k="e" value="'+hm(b[1])+'" class="bell-in"><button class="row-del bell-del" data-i="'+i+'">✕</button></div>';
-            }).join('');
+            var html = editBells.map(function(b, i){ return '<div class="bell-row"><input type="time" data-i="'+i+'" data-k="s" value="'+hm(b[0])+'" class="bell-in"><span style="color:var(--muted)">—</span><input type="time" data-i="'+i+'" data-k="e" value="'+hm(b[1])+'" class="bell-in"><button class="row-del bell-del" data-i="'+i+'">✕</button></div>'; }).join('');
             if (!html) html = '<div class="hint" style="text-align:center;margin:10px 0">Нет звонков</div>';
             $('bellList').innerHTML = html;
-            each('#bellList .bell-in', function(inp){
-              inp.onchange = function(){
-                var i = +inp.getAttribute('data-i'), k = inp.getAttribute('data-k');
-                var p = inp.value.split(':').map(Number);
-                var sec = (p[0]|0) * 3600 + (p[1]|0) * 60;
-                if (k === 's') editBells[i] = [sec, editBells[i][1]];
-                else editBells[i] = [editBells[i][0], sec];
-              };
-            });
-            each('#bellList .bell-del', function(btn){
-              btn.onclick = function(){ editBells.splice(+btn.getAttribute('data-i'), 1); renderBells(); };
-            });
+            each('#bellList .bell-in', function(inp){ inp.onchange = function(){ var i = +inp.getAttribute('data-i'), k = inp.getAttribute('data-k'); var p = inp.value.split(':').map(Number); var sec = (p[0]|0) * 3600 + (p[1]|0) * 60; if (k === 's') editBells[i] = [sec, editBells[i][1]]; else editBells[i] = [editBells[i][0], sec]; }; });
+            each('#bellList .bell-del', function(btn){ btn.onclick = function(){ editBells.splice(+btn.getAttribute('data-i'), 1); renderBells(); }; });
           }
-          each('#scheduleDaySeg button', function(b){
-            b.onclick = function(){
-              editDay = +b.getAttribute('data-d');
-              each('#scheduleDaySeg button', function(x){ x.classList.toggle('on', x === b); });
-              renderLessons();
-            };
-          });
-          $('scheduleDaySeg').children[0].classList.add('on');
-          renderLessons();
-          renderBells();
-
+          each('#scheduleDaySeg button', function(b){ b.onclick = function(){ editDay = +b.getAttribute('data-d'); each('#scheduleDaySeg button', function(x){ x.classList.toggle('on', x === b); }); renderLessons(); }; });
+          $('scheduleDaySeg').children[0].classList.add('on'); renderLessons(); renderBells();
           $('addLessonBtn').onclick = function(){ editLessons[editDay].push('Урок'); renderLessons(); };
-          $('addBellBtn').onclick = function(){
-            var lastEnd = editBells.length ? editBells[editBells.length-1][1] : 510;
-            editBells.push([lastEnd + 300, lastEnd + 2700]);
-            renderBells();
-          };
+          $('addBellBtn').onclick = function(){ var lastEnd = editBells.length ? editBells[editBells.length-1][1] : 510; editBells.push([lastEnd + 300, lastEnd + 2700]); renderBells(); };
           $('saveScheduleBtn').onclick = function(){
-            var maxL = 0;
-            editLessons.forEach(function(l){ if (l.length > maxL) maxL = l.length; });
-            if (editBells.length < maxL) {
-              alert('Нужно минимум ' + maxL + ' звонков (по числу уроков). Добавьте звонки.');
-              return;
-            }
-            var data = { lessons: editLessons, bells: editBells };
-            if (window.Android) Android.saveSchedule(JSON.stringify(data));
-            DATA.lessons = editLessons;
-            DATA.bells = editBells;
-            rebuildDayList();
-            alert('Расписание сохранено');
+            var maxL = 0; editLessons.forEach(function(l){ if (l.length > maxL) maxL = l.length; });
+            if (editBells.length < maxL) { alert('Нужно минимум ' + maxL + ' звонков (по числу уроков). Добавьте звонки.'); return; }
+            var data = { lessons: editLessons, bells: editBells }; if (window.Android) Android.saveSchedule(JSON.stringify(data)); DATA.lessons = editLessons; DATA.bells = editBells; rebuildDayList(); alert('Расписание сохранено');
           };
 
           $('date').textContent = DATA.days[nowDow]+', '+nowDate.getDate()+' '+MONTHS[nowDate.getMonth()];
-          var pager = $('pager'), chipsEl = $('chips');
-          var chipHTML = '';
+          var pager = $('pager'), chipsEl = $('chips'); var chipHTML = '';
           for (var d=0; d<5; d++) chipHTML += '<button class="chip'+(d===nowDow?' today':'')+'" data-d="'+d+'">'+SHORT[d]+'</button>';
-          chipsEl.innerHTML = chipHTML;
-          var chipList = [].slice.call(chipsEl.children);
-          chipList.forEach(function(c){
-            c.onclick = function(){ var d = +c.getAttribute('data-d'); pager.scrollTo({left:d*pager.clientWidth, behavior:'smooth'}); };
-          });
+          chipsEl.innerHTML = chipHTML; var chipList = [].slice.call(chipsEl.children);
+          chipList.forEach(function(c){ c.onclick = function(){ var d = +c.getAttribute('data-d'); pager.scrollTo({left:d*pager.clientWidth, behavior:'smooth'}); }; });
 
           function rebuildDayList() {
             var html = '';
             for (var d=0; d<5; d++) {
               var L = DATA.lessons[d] || [];
-              var startTime = L.length && DATA.bells[0] ? hm(DATA.bells[0][0]) : '--:--';
-              var endTime = L.length && DATA.bells[L.length-1] ? hm(DATA.bells[L.length-1][1]) : '--:--';
+              var startTime = L.length && DATA.bells[0] ? hm(DATA.bells[0][0]) : '--:--'; var endTime = L.length && DATA.bells[L.length-1] ? hm(DATA.bells[L.length-1][1]) : '--:--';
               html += '<section class="day"><div class="dayhead"><div class="dname">'+esc(DATA.days[d])+'</div><div class="dsub">'+L.length+' '+plural(L.length)+' · '+startTime+'–'+endTime+'</div></div>';
-              for (var i=0; i<L.length; i++) {
-                var b = DATA.bells[i];
-                if (!b) continue;
-                html += '<div class="card" style="--i:'+i+'" data-d="'+d+'" data-i="'+i+'"><div class="num">'+(i+1)+'</div><div class="mid"><div class="subj">'+esc(L[i])+'</div><div class="rem"></div></div><div class="time">'+hm(b[0])+'<br>'+hm(b[1])+'</div></div>';
-              }
+              for (var i=0; i<L.length; i++) { var b = DATA.bells[i]; if (!b) continue; html += '<div class="card" style="--i:'+i+'" data-d="'+d+'" data-i="'+i+'"><div class="num">'+(i+1)+'</div><div class="mid"><div class="subj">'+esc(L[i])+'</div><div class="rem"></div></div><div class="time">'+hm(b[0])+'<br>'+hm(b[1])+'</div></div>'; }
               html += '</section>';
             }
-            pager.innerHTML = html;
-            markNow();
+            pager.innerHTML = html; markNow();
           }
           rebuildDayList();
 
           var cur = -1;
-          function sync(){
-            var i = Math.round(pager.scrollLeft/Math.max(1,pager.clientWidth));
-            if (i !== cur) { cur = i; chipList.forEach(function(c,k){ c.classList.toggle('on', k === i); }); }
-          }
-          pager.addEventListener('scroll', sync, {passive:true});
-          function goStart(){ pager.scrollLeft = dayIdx * pager.clientWidth; sync(); }
-          goStart();
-          window.addEventListener('load', goStart);
+          function sync(){ var i = Math.round(pager.scrollLeft/Math.max(1,pager.clientWidth)); if (i !== cur) { cur = i; chipList.forEach(function(c,k){ c.classList.toggle('on', k === i); }); } }
+          pager.addEventListener('scroll', sync, {passive:true}); function goStart(){ pager.scrollLeft = dayIdx * pager.clientWidth; sync(); }
+          goStart(); window.addEventListener('load', goStart);
 
           function markNow() {
-            var n = new Date(), sec = n.getHours()*3600 + n.getMinutes()*60 + n.getSeconds();
-            var wd = nowDow < 5;
+            var n = new Date(), sec = n.getHours()*3600 + n.getMinutes()*60 + n.getSeconds(); var wd = nowDow < 5;
             each('.card', function(c){
-              var d = +c.getAttribute('data-d'), i = +c.getAttribute('data-i');
-              var b = DATA.bells[i]; if (!b) { c.classList.remove('now','past'); return; }
+              var d = +c.getAttribute('data-d'), i = +c.getAttribute('data-i'); var b = DATA.bells[i]; if (!b) { c.classList.remove('now','past'); return; }
               var on = false, past = false, rem = '';
-              if (wd && d === nowDow) {
-                if (sec >= b[0] && sec < b[1]) { on = true; rem = 'до звонка ' + Math.ceil((b[1]-sec)/60) + ' мин'; }
-                else if (sec >= b[1]) { past = true; }
-              }
-              c.classList.toggle('now', on);
-              c.classList.toggle('past', past);
-              c.querySelector('.rem').textContent = rem;
+              if (wd && d === nowDow) { if (sec >= b[0] && sec < b[1]) { on = true; rem = 'до звонка ' + Math.ceil((b[1]-sec)/60) + ' мин'; } else if (sec >= b[1]) { past = true; } }
+              c.classList.toggle('now', on); c.classList.toggle('past', past); c.querySelector('.rem').textContent = rem;
             });
           }
-          markNow();
-          setInterval(markNow, 20000);
-
-          applyTheme();
-          paintWidget();
+          markNow(); setInterval(markNow, 20000);
+          applyTheme(); paintWidget();
           requestAnimationFrame(function(){ requestAnimationFrame(function(){ document.documentElement.classList.add('ready'); }); });
+
+          /* --- НОВЫЕ ФУНКЦИИ --- */
+          function closeAllModals() {
+            $('overlay').classList.remove('show');
+            $('pinSheet').classList.remove('show');
+            $('editorWrap').classList.remove('show');
+          }
+          function showPinSheet() {
+            $('overlay').classList.add('show');
+            $('pinSheet').classList.add('show');
+          }
+          function pinWidget(index) {
+            if (window.Android) Android.requestPinWidget(index);
+            closeAllModals();
+          }
+
+          var imgEditorMode = 'app'; // 'app' или 'widget'
+          var editX = 0, editY = 0, editScale = 1, editRot = 0;
+          var startDist = 0, startAngle = 0;
+          var touchStartX = 0, touchStartY = 0;
+          var currentTouchCount = 0;
+
+          function openImageEditor(mode) {
+            imgEditorMode = mode;
+            $('overlay').classList.add('show');
+            $('editorWrap').classList.add('show');
+            $('fileInput').click();
+          }
+
+          function clearWidgetImage() {
+            if (window.Android) Android.clearWidgetImage();
+            alert('Картинка виджета удалена');
+          }
+          function clearAppImage() {
+            if (window.Android) Android.saveAppImage('');
+            document.body.style.backgroundImage = 'none';
+          }
+
+          $('fileInput').onchange = function(e) {
+            var file = e.target.files[0];
+            if (!file) return;
+            var reader = new FileReader();
+            reader.onload = function(ev) {
+              var img = $('editImg');
+              img.src = ev.target.result;
+              img.style.display = 'block';
+              $('editHint').style.display = 'none';
+              img.style.transform = 'translate(0px, 0px) scale(1) rotate(0deg)';
+              editX = 0; editY = 0; editScale = 1; editRot = 0;
+            };
+            reader.readAsDataURL(file);
+            e.target.value = '';
+          };
+
+          var img = $('editImg');
+
+          img.addEventListener('touchstart', function(e) {
+            e.preventDefault();
+            if (e.touches.length === 1) {
+              touchStartX = e.touches[0].clientX - editX;
+              touchStartY = e.touches[0].clientY - editY;
+            } else if (e.touches.length === 2) {
+              startDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+              startAngle = Math.atan2(e.touches[1].clientY - e.touches[0].clientY, e.touches[1].clientX - e.touches[0].clientX) * 180 / Math.PI;
+            }
+          }, {passive: false});
+
+          img.addEventListener('touchmove', function(e) {
+            e.preventDefault();
+            if (e.touches.length === 1) {
+              editX = e.touches[0].clientX - touchStartX;
+              editY = e.touches[0].clientY - touchStartY;
+            } else if (e.touches.length === 2) {
+              var dist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+              var angle = Math.atan2(e.touches[1].clientY - e.touches[0].clientY, e.touches[1].clientX - e.touches[0].clientX) * 180 / Math.PI;
+              editScale = Math.max(0.2, Math.min(5, editScale * (dist / startDist)));
+              editRot = editRot + (angle - startAngle);
+              startDist = dist;
+              startAngle = angle;
+            }
+            img.style.transform = `translate(${editX}px, ${editY}px) scale(${editScale}) rotate(${editRot}deg)`;
+          }, {passive: false});
+
+          function closeEditor() {
+            closeAllModals();
+          }
+
+          function saveEditor() {
+            var img = $('editImg');
+            if (!img.src || img.style.display === 'none') { closeAllModals(); return; }
+            
+            // Создаем canvas для рендера итоговой картинки
+            var canvas = document.createElement('canvas');
+            // Используем квадрат 600x600 для виджета, чтобы картинка не была сплющенной
+            canvas.width = 600;
+            canvas.height = 600;
+            var ctx = canvas.getContext('2d');
+            
+            ctx.fillStyle = '#000000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            
+            // Центрируем
+            ctx.translate(canvas.width / 2, canvas.height / 2);
+            ctx.rotate(editRot * Math.PI / 180);
+            ctx.scale(editScale, editScale);
+            
+            // Масштабируем в зависимости от размера оригинала
+            var iw = img.naturalWidth;
+            var ih = img.naturalHeight;
+            var fitScale = 1;
+            if (iw > canvas.width * 0.8 || ih > canvas.height * 0.8) {
+              fitScale = Math.min(canvas.width / iw, canvas.height / ih);
+            } else {
+              fitScale = Math.max(canvas.width / iw, canvas.height / ih);
+            }
+            
+            ctx.drawImage(img, -iw * fitScale / 2, -ih * fitScale / 2, iw * fitScale, ih * fitScale);
+            
+            var base64 = canvas.toDataURL('image/jpeg', 0.85);
+            
+            if (imgEditorMode === 'app') {
+              if (window.Android) Android.saveAppImage(base64);
+              document.body.style.backgroundImage = "url(" + base64 + ")";
+            } else {
+              if (window.Android) Android.saveWidgetImage(base64);
+            }
+            closeAllModals();
+          }
           </script>
           </body>
           </html>
@@ -1688,7 +1770,6 @@ jobs:
           rootProject.name = "Schedule9A"
           include(":app")
           FILE_END
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
