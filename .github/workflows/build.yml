@@ -10,7 +10,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Generate project files
         run: |
-          mkdir -p "$(dirname 'app/build.gradle.kts')"
+          mkdir -p "app/src/main/java/com/example/schedule9a"
+          mkdir -p "app/src/main/res/layout"
+          mkdir -p "app/src/main/res/values"
+          mkdir -p "app/src/main/res/xml"
+          mkdir -p "app/src/main/res/drawable"
+          mkdir -p "app/src/main/res/mipmap-anydpi-v26"
+          mkdir -p "app/src/main/assets"
+          mkdir -p "gradle/wrapper"
+
           cat > 'app/build.gradle.kts' <<'FILE_END'
           plugins {
               id("com.android.application")
@@ -34,7 +42,6 @@ jobs:
           }
           FILE_END
 
-          mkdir -p "$(dirname 'app/src/main/AndroidManifest.xml')"
           cat > 'app/src/main/AndroidManifest.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -87,7 +94,6 @@ jobs:
           </manifest>
           FILE_END
 
-          mkdir -p "$(dirname 'app/src/main/java/com/example/schedule9a/Schedule.kt')"
           cat > 'app/src/main/java/com/example/schedule9a/Schedule.kt' <<'FILE_END'
           package com.example.schedule9a
 
@@ -96,7 +102,6 @@ jobs:
           import java.time.LocalDateTime
           import java.time.LocalTime
 
-          /** Расписание. Значения по умолчанию; пользовательские — в SharedPreferences "ui"/"schedule". */
           object Schedule {
               val defaultLessons: List<List<String>> = listOf(
                   listOf("Разговор о важном", "Английский язык", "Русский язык", "Физика", "Информатика", "География", "Математика"),
@@ -192,7 +197,6 @@ jobs:
           }
           FILE_END
 
-          mkdir -p "$(dirname 'app/src/main/java/com/example/schedule9a/WidgetThemes.kt')"
           cat > 'app/src/main/java/com/example/schedule9a/WidgetThemes.kt' <<'FILE_END'
           package com.example.schedule9a
 
@@ -270,7 +274,6 @@ jobs:
           }
           FILE_END
 
-          mkdir -p "$(dirname 'app/src/main/java/com/example/schedule9a/BaseWidget.kt')"
           cat > 'app/src/main/java/com/example/schedule9a/BaseWidget.kt' <<'FILE_END'
           package com.example.schedule9a
 
@@ -375,10 +378,8 @@ jobs:
                       val isWeekday = now.dayOfWeek.value <= 5
                       val rv = RemoteViews(ctx.packageName, c.layout)
 
-                      // клик по виджету открывает приложение
                       rv.setOnClickPendingIntent(R.id.root, launchPending(ctx))
 
-                      // тема: фон (ресурс для пресетов, solid для своей)
                       if (th.bgRes != 0) {
                           rv.setInt(R.id.root, "setBackgroundResource", th.bgRes)
                       } else {
@@ -472,7 +473,6 @@ jobs:
           }
           FILE_END
 
-          mkdir -p "$(dirname 'app/src/main/java/com/example/schedule9a/MainActivity.kt')"
           cat > 'app/src/main/java/com/example/schedule9a/MainActivity.kt' <<'FILE_END'
           package com.example.schedule9a
 
@@ -647,11 +647,6 @@ jobs:
               }
           }
           FILE_END
-
-          # --- layouts ---
-          for f in widget_tiny widget_small widget_medium widget_large widget_square; do
-            mkdir -p "$(dirname "app/src/main/res/layout/$f.xml")"
-          done
 
           cat > 'app/src/main/res/layout/widget_tiny.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
@@ -920,28 +915,13 @@ jobs:
           </LinearLayout>
           FILE_END
 
-          # --- drawables: генерируем 12 тем виджета циклом ---
-          mkdir -p app/src/main/res/drawable
           bg1=("#2A2A30" "#0B0B0B" "#7A0F1E" "#1E3A5F" "#4B2A7A" "#F2674A" "#C2185B" "#5A3A12" "#3A4350" "#FFFFFF" "#F7EDDD" "#E8F1FA")
           bg2=("#111114" "#000000" "#3A0610" "#0B1B33" "#1E1033" "#A82A5A" "#6A0F3A" "#2A1A06" "#1B2028" "#EDEDF2" "#E9D8BC" "#C9DDF0")
           stroke=("#22FFFFFF" "#22FFFFFF" "#22FFFFFF" "#22FFFFFF" "#22FFFFFF" "#22FFFFFF" "#22FFFFFF" "#22FFFFFF" "#22FFFFFF" "#22000000" "#22000000" "#22000000")
           rowsolid=("#40FFFFFF" "#40FF6B6B" "#40FFFFFF" "#407CC4FF" "#40D1B3FF" "#40FFFFFF" "#40FFFFFF" "#40FFB74D" "#40E3E8EE" "#408B0000" "#408E2A1C" "#401565C0")
           for i in 0 1 2 3 4 5 6 7 8 9 10 11; do
-          cat > "app/src/main/res/drawable/widget_bg_$i.xml" <<EOF
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:startColor="${bg1[$i]}" android:endColor="${bg2[$i]}" android:angle="315" />
-              <corners android:radius="28dp" />
-              <stroke android:width="1dp" android:color="${stroke[$i]}" />
-          </shape>
-                                                            EOF
-          cat > "app/src/main/res/drawable/row_on_$i.xml" <<EOF
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="${rowsolid[$i]}" />
-              <corners android:radius="8dp" />
-          </shape>
-                                                            EOF
+            printf '<?xml version="1.0" encoding="utf-8"?>\n<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n    <gradient android:startColor="%s" android:endColor="%s" android:angle="315" />\n    <corners android:radius="28dp" />\n    <stroke android:width="1dp" android:color="%s" />\n</shape>\n' "${bg1[$i]}" "${bg2[$i]}" "${stroke[$i]}" > "app/src/main/res/drawable/widget_bg_$i.xml"
+            printf '<?xml version="1.0" encoding="utf-8"?>\n<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n    <solid android:color="%s" />\n    <corners android:radius="8dp" />\n</shape>\n' "${rowsolid[$i]}" > "app/src/main/res/drawable/row_on_$i.xml"
           done
 
           cat > 'app/src/main/res/drawable/widget_bg.xml' <<'FILE_END'
@@ -961,7 +941,6 @@ jobs:
           </shape>
           FILE_END
 
-          # --- иконка: тёмно-красная книга на чёрном фоне ---
           cat > 'app/src/main/res/drawable/ic_launcher_bg.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
@@ -974,21 +953,15 @@ jobs:
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="108dp" android:height="108dp"
               android:viewportWidth="108" android:viewportHeight="108">
-              <!-- обложка (тёмно-красная) -->
               <path android:fillColor="#8B0000" android:pathData="M30,24 L80,24 Q82,24 82,26 L82,82 Q82,84 80,84 L30,84 Q28,84 28,82 L28,26 Q28,24 30,24 Z"/>
-              <!-- страницы (кремовые, справа) -->
               <path android:fillColor="#FFE9D6" android:pathData="M78,26 L80,26 Q81,26 81,27 L81,81 Q81,82 80,82 L78,82 Z"/>
-              <!-- корешок (яркий акцент) -->
               <path android:fillColor="#C62828" android:pathData="M30,24 L36,24 L36,84 L30,84 Q28,84 28,82 L28,26 Q28,24 30,24 Z"/>
-              <!-- закладка -->
               <path android:fillColor="#E53935" android:pathData="M68,24 L76,24 L76,48 L72,44 L68,48 Z"/>
-              <!-- надписи на обложке -->
               <path android:fillColor="#FFCDD2" android:pathData="M44,52 L68,52 L68,56 L44,56 Z"/>
               <path android:fillColor="#EF9A9A" android:pathData="M44,62 L62,62 L62,65 L44,65 Z"/>
           </vector>
           FILE_END
 
-          mkdir -p app/src/main/res/mipmap-anydpi-v26
           cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
           <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
@@ -1004,7 +977,6 @@ jobs:
           </adaptive-icon>
           FILE_END
 
-          # --- strings ---
           cat > 'app/src/main/res/values/strings.xml' <<'FILE_END'
           <resources>
               <string name="app_name">Расписание</string>
@@ -1016,7 +988,6 @@ jobs:
           </resources>
           FILE_END
 
-          # --- widget info ---
           cat > 'app/src/main/res/xml/widget_info_tiny.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
           <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
@@ -1073,7 +1044,6 @@ jobs:
               android:widgetCategory="home_screen" />
           FILE_END
 
-          mkdir -p app/src/main/assets
           cat > 'app/src/main/assets/index.html' <<'FILE_END'
           <!DOCTYPE html>
           <html lang="ru">
@@ -1331,7 +1301,6 @@ jobs:
           function plural(n){return n==1?'урок':(n<5?'урока':'уроков');}
           function isDark(){return DATA.m==='dark'||(DATA.m==='auto'&&DATA.sys);}
 
-          /* --- утилиты цвета --- */
           function rgb2hex(r,g,b){return '#'+[r,g,b].map(function(x){return ('0'+x.toString(16)).slice(-2);}).join('').toUpperCase();}
           function hex2rgb(h){h=h.replace('#','');return [parseInt(h.substr(0,2),16),parseInt(h.substr(2,2),16),parseInt(h.substr(4,2),16)];}
           function mixColor(a,b,f){var A=hex2rgb(a),B=hex2rgb(b);return rgb2hex(Math.round(A[0]*(1-f)+B[0]*f),Math.round(A[1]*(1-f)+B[1]*f),Math.round(A[2]*(1-f)+B[2]*f));}
@@ -1340,7 +1309,6 @@ jobs:
           function hsv2rgb(h,s,v){var c=v*s,x=c*(1-Math.abs((h/60)%2-1)),m=v-c,r=0,g=0,b=0;if(h<60){r=c;g=x;}else if(h<120){r=x;g=c;}else if(h<180){g=c;b=x;}else if(h<240){g=x;b=c;}else if(h<300){r=x;b=c;}else{r=c;b=x;}return [Math.round((r+m)*255),Math.round((g+m)*255),Math.round((b+m)*255)];}
           function rgb2hsv(r,g,b){r/=255;g/=255;b/=255;var mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn,h=0;if(d!==0){if(mx===r)h=((g-b)/d)%6;else if(mx===g)h=(b-r)/d+2;else h=(r-g)/d+4;h*=60;if(h<0)h+=360;}return [h,mx===0?0:d/mx,mx];}
 
-          /* --- кастомные цвета --- */
           var appAccent = '#8B0000', appBgColor = '#FBF1F1', appTextColor = '#7F0000';
           var wAccent = '#FFFFFF', wBgColor = '#2A2A30', wTextColor = '#FFFFFF';
           if (DATA.appCustom) { try { appAccent = DATA.appCustom.accent || appAccent; appBgColor = DATA.appCustom.bg || appBgColor; appTextColor = DATA.appCustom.text || appTextColor; } catch(e){} }
@@ -1377,7 +1345,6 @@ jobs:
             return DATA.wthemes[DATA.w] || DATA.wthemes[0];
           }
 
-          /* --- color wheel --- */
           function makeWheel(canvas, vSlider, preview, hexInput, initialHex, onChange) {
             var size = canvas.width, cx = size/2, cy = size/2, r = size/2 - 2;
             var ctx = canvas.getContext('2d');
@@ -1425,7 +1392,6 @@ jobs:
             setFromHex(initialHex); draw(); update();
           }
 
-          /* --- тема приложения --- */
           function paintApp(d) {
             each('#seg button', function(b){ b.classList.toggle('on', b.getAttribute('data-m')===DATA.m); });
             each('#fsseg button', function(b){ b.classList.toggle('on', b.getAttribute('data-f')===DATA.fs); });
@@ -1455,7 +1421,6 @@ jobs:
           }
           function saveApp(){ if (window.Android) Android.save(DATA.p, DATA.m, DATA.fs); }
 
-          /* --- тема виджета --- */
           var nowDate = new Date();
           var nowDow = (nowDate.getDay()+6)%7;
           var dayIdx = Math.min(nowDow, 4);
@@ -1487,7 +1452,6 @@ jobs:
             $('customWBox').style.display = DATA.w === 12 ? 'block' : 'none';
           }
 
-          // предпросмотр
           (function buildPreview(){
             var L = DATA.lessons[dayIdx] || [];
             var h = '';
@@ -1499,7 +1463,6 @@ jobs:
             $('wpdate').textContent = DATA.days[dayIdx]+', '+nowDate.getDate()+' '+MONTHS[nowDate.getMonth()];
           })();
 
-          /* --- настройки --- */
           var setEl = $('settings');
           function openSettings(){ setEl.classList.add('show'); }
           function closeSettings(){ var was = setEl.classList.contains('show'); setEl.classList.remove('show'); return was; }
@@ -1519,7 +1482,6 @@ jobs:
           each('#seg button', function(b){ b.onclick = function(){ DATA.m = b.getAttribute('data-m'); applyTheme(); saveApp(); }; });
           each('#fsseg button', function(b){ b.onclick = function(){ DATA.fs = b.getAttribute('data-f'); applyTheme(); saveApp(); }; });
 
-          // свайпы тем приложения
           var sh = '';
           KEYS.forEach(function(k){ sh += '<button class="sw" data-p="'+k+'"><i><b></b></i>'+THEMES[k].name+'</button>'; });
           sh += '<button class="sw" data-p="custom"><i><b></b></i>Своя</button>';
@@ -1532,7 +1494,6 @@ jobs:
             };
           });
 
-          // свайпы тем виджета
           var wh = '';
           DATA.wthemes.forEach(function(w,k){ wh += '<button class="sw" data-w="'+k+'"><i><b></b></i>'+esc(w.n)+'</button>'; });
           wh += '<button class="sw" data-w="12"><i><b></b></i>Своя</button>';
@@ -1545,7 +1506,6 @@ jobs:
             };
           });
 
-          // колёса
           $('appBg').value = appBgColor;
           $('appText').value = appTextColor;
           $('hexApp').value = appAccent.toUpperCase();
@@ -1568,7 +1528,6 @@ jobs:
           $('wBg').onchange = function(){ wBgColor = $('wBg').value; saveWidgetCustom(); if (DATA.w === 12) paintWidget(); };
           $('wText').onchange = function(){ wTextColor = $('wText').value; saveWidgetCustom(); if (DATA.w === 12) paintWidget(); };
 
-          /* --- редактор расписания --- */
           var editDay = 0;
           var editLessons = JSON.parse(JSON.stringify(DATA.lessons));
           var editBells = JSON.parse(JSON.stringify(DATA.bells));
@@ -1639,7 +1598,6 @@ jobs:
             alert('Расписание сохранено');
           };
 
-          /* --- главный экран --- */
           $('date').textContent = DATA.days[nowDow]+', '+nowDate.getDate()+' '+MONTHS[nowDate.getMonth()];
           var pager = $('pager'), chipsEl = $('chips');
           var chipHTML = '';
@@ -1698,21 +1656,12 @@ jobs:
           markNow();
           setInterval(markNow, 20000);
 
-          /* --- старт --- */
           applyTheme();
           paintWidget();
           requestAnimationFrame(function(){ requestAnimationFrame(function(){ document.documentElement.classList.add('ready'); }); });
           </script>
           </body>
           </html>
-          FILE_END
-
-          mkdir -p app/src/main/res/drawable
-          cat > 'app/src/main/res/drawable/ic_launcher_bg.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#FF000000" />
-          </shape>
           FILE_END
 
           cat > 'build.gradle.kts' <<'FILE_END'
@@ -1726,7 +1675,6 @@ jobs:
           android.useAndroidX=true
           kotlin.code.style=official
           FILE_END
-          mkdir -p gradle/wrapper
           cat > 'gradle/wrapper/gradle-wrapper.properties' <<'FILE_END'
           distributionBase=GRADLE_USER_HOME
           distributionPath=wrapper/dists
@@ -1740,6 +1688,7 @@ jobs:
           rootProject.name = "Schedule9A"
           include(":app")
           FILE_END
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
