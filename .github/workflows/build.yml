@@ -138,10 +138,12 @@ jobs:
           import android.content.Context
           import android.content.Intent
           import android.graphics.BitmapFactory
+          import android.graphics.Color
           import android.os.Build
           import android.view.View
           import android.widget.RemoteViews
           import java.io.File
+          import java.time.Duration
           import java.time.LocalDateTime
           import java.time.ZoneId
 
@@ -170,7 +172,7 @@ jobs:
               }
 
               // rows: сколько строк списка уроков в макете; ring: есть ли кольцо + «следующий урок»
-              private class Cfg(val cls: Class<*>, val layout: Int, val rows: Int, val ring: Boolean)
+              private class Cfg(val cls: Class<*>, val layout: Int, val rows: Int, val ring: Boolean, val compact: Boolean = false)
 
               companion object {
                   private const val ACTION_REFRESH = "com.example.schedule9a.REFRESH"
@@ -181,7 +183,7 @@ jobs:
                       Cfg(SmallWidget::class.java, R.layout.widget_small, 0, true),
                       Cfg(MediumWidget::class.java, R.layout.widget_medium, 7, true),
                       Cfg(LargeWidget::class.java, R.layout.widget_large, 7, true),
-                      Cfg(SquareWidget::class.java, R.layout.widget_square, 0, true),
+                      Cfg(SquareWidget::class.java, R.layout.widget_square, 7, false, true),
                   )
 
                   private val rowIds = intArrayOf(R.id.row1, R.id.row2, R.id.row3, R.id.row4, R.id.row5, R.id.row6, R.id.row7)
@@ -203,6 +205,15 @@ jobs:
 
                   private fun hm(sec: Int) = "${sec / 3600}:" + "%02d".format(sec % 3600 / 60)
 
+                  private fun untilStart(now: LocalDateTime, data: Schedule.Data, dow: Int): String {
+                      val start = data.bells.firstOrNull()?.first ?: 30600
+                      val addDays = when (dow) { 5 -> 3L; 6 -> 2L; else -> 1L }
+                      val target = now.toLocalDate().plusDays(addDays).atStartOfDay().plusSeconds(start.toLong())
+                      val total = ((Duration.between(now, target).seconds + 59) / 60).toInt().coerceAtLeast(0)
+                      return if (total >= 1440) "${total / 1440} д ${total % 1440 / 60} ч"
+                      else "%d:%02d".format(total / 60, total % 60)
+                  }
+
                   private fun name(s: String) = when (s) {
                       "Английский язык" -> "Английский"
                       "Труд (технология)" -> "Технология"
@@ -220,7 +231,7 @@ jobs:
                       val st = Schedule.state(data, now)
                       for ((cfg, ids) in targets) mgr.updateAppWidget(ids, build(ctx, cfg, now, data, st))
                       var next = st.nextChange
-                      if (st.remainingMs != null) {
+                      if (st.remainingMs != null || targets.any { it.first.compact }) {
                           val minute = now.plusMinutes(1).withSecond(0).withNano(0)
                           if (minute.isBefore(next)) next = minute
                       }
@@ -252,6 +263,7 @@ jobs:
                       val min = (((st.remainingMs ?: 0L) + 59_999L) / 60_000L).toInt()
                       val isBreak = st.current < 0 && !finished
                       val big = when {
+                          finished && c.compact -> untilStart(now, data, dow)
                           finished -> "Уроков нет"
                           isBreak -> "$min мин"
                           else -> "%d:%02d".format(min / 60, min % 60)
@@ -266,7 +278,7 @@ jobs:
                           val s0 = data.bells.firstOrNull()?.first ?: 30600
                           nextLbl = "${days[showDay]} в ${hm(s0)}:"
                           nextSubj = list.firstOrNull()?.let { name(it) } ?: "—"
-                          ringTxt = "✓"
+                          ringTxt = ""
                       } else if (k >= 0 && k < list.size && k < data.bells.size) {
                           nextLbl = (if (st.current >= 0) "Дальше" else "Урок ${k + 1}") + " в ${hm(data.bells[k].first)}:"
                           nextSubj = name(list[k])
@@ -274,31 +286,35 @@ jobs:
                       } else {
                           nextLbl = "Последний урок"
                           nextSubj = "Скоро домой"
-                          ringTxt = "✓"
+                          ringTxt = ""
                       }
 
-                      rv.setTextViewText(R.id.label, st.label.uppercase())
+                      rv.setTextViewText(R.id.label, if (finished && c.compact) "ДО УРОКОВ" else st.label.uppercase())
                       rv.setTextColor(R.id.label, th.accC)
                       rv.setTextViewText(R.id.timer, big)
                       rv.setTextColor(R.id.timer, th.textC)
-                      rv.setViewVisibility(R.id.pauseic, if (finished) View.VISIBLE else View.GONE)
-                      rv.setInt(R.id.pauseic, "setColorFilter", th.accC)
-                      rv.setTextColor(R.id.nextlbl, th.mutedC)
-
-                      if (c.ring) {
-                          rv.setTextViewText(R.id.nextlbl, nextLbl)
-                          rv.setTextViewText(R.id.nextsubj, nextSubj)
-                          rv.setTextColor(R.id.nextsubj, th.textC)
-                          rv.setInt(R.id.ring, "setColorFilter", th.accC)
-                          rv.setTextViewText(R.id.ringtxt, ringTxt)
-                          rv.setTextColor(R.id.ringtxt, th.accC)
-                      } else {
-                          rv.setTextViewText(R.id.nextlbl, "$nextLbl $nextSubj")
+                      if (!c.compact) {
+                          rv.setViewVisibility(R.id.pauseic, if (finished) View.VISIBLE else View.GONE)
+                          rv.setInt(R.id.pauseic, "setColorFilter", th.accC)
+                          rv.setTextColor(R.id.nextlbl, th.mutedC)
+                          if (c.ring) {
+                              rv.setTextViewText(R.id.nextlbl, nextLbl)
+                              rv.setTextViewText(R.id.nextsubj, nextSubj)
+                              rv.setTextColor(R.id.nextsubj, th.textC)
+                              rv.setViewVisibility(R.id.ringbox, if (ringTxt.isEmpty()) View.GONE else View.VISIBLE)
+                              rv.setInt(R.id.ring, "setColorFilter", th.accC)
+                              rv.setTextViewText(R.id.ringtxt, ringTxt)
+                              rv.setTextColor(R.id.ringtxt, th.accC)
+                          } else {
+                              rv.setTextViewText(R.id.nextlbl, "$nextLbl $nextSubj")
+                          }
                       }
 
                       if (c.rows > 0) {
-                          rv.setTextViewText(R.id.pday, days[showDay].uppercase())
-                          rv.setTextColor(R.id.pday, th.mutedC)
+                          if (!c.compact) {
+                              rv.setTextViewText(R.id.pday, days[showDay].uppercase())
+                              rv.setTextColor(R.id.pday, th.mutedC)
+                          }
                           val rgbText = th.textC and 0xFFFFFF
                           for (i in 0 until c.rows) {
                               if (i >= list.size) { rv.setViewVisibility(rowIds[i], View.GONE); continue }
@@ -308,8 +324,16 @@ jobs:
                               val on = !finished && i == st.current
                               val past = !finished &&
                                   (if (st.current >= 0) i < st.current else i < data.bells.size && data.bells[i].second <= st.nowSec)
-                              rv.setTextColor(numIds[i], th.mutedC)
-                              rv.setTextColor(subIds[i], if (on) th.accC else if (past) (0x66 shl 24) or rgbText else th.textC)
+                              if (c.compact) {
+                                  // 2×2: текущий урок подсвечен плашкой
+                                  val hl = if (on) Color.argb(0x66, Color.red(th.accC), Color.green(th.accC), Color.blue(th.accC)) else Color.TRANSPARENT
+                                  rv.setInt(rowIds[i], "setBackgroundColor", hl)
+                                  rv.setTextColor(numIds[i], if (on) th.textC else th.mutedC)
+                                  rv.setTextColor(subIds[i], if (past) (0x66 shl 24) or rgbText else th.textC)
+                              } else {
+                                  rv.setTextColor(numIds[i], th.mutedC)
+                                  rv.setTextColor(subIds[i], if (on) th.accC else if (past) (0x66 shl 24) or rgbText else th.textC)
+                              }
                           }
                       }
                       return rv
@@ -899,7 +923,7 @@ jobs:
                   <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" />
                   <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                       android:orientation="horizontal" android:gravity="center_vertical">
-                      <FrameLayout android:layout_width="48dp" android:layout_height="48dp">
+                      <FrameLayout android:id="@+id/ringbox" android:layout_width="48dp" android:layout_height="48dp">
                           <ImageView android:id="@+id/ring" android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/ic_ring" />
                           <TextView android:id="@+id/ringtxt" android:layout_width="match_parent" android:layout_height="match_parent"
                               android:gravity="center" android:textColor="#8F7CF0" android:textSize="20sp" android:textStyle="bold" />
@@ -969,7 +993,7 @@ jobs:
                   <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" />
                   <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                       android:orientation="horizontal" android:gravity="center_vertical">
-                      <FrameLayout android:layout_width="40dp" android:layout_height="40dp">
+                      <FrameLayout android:id="@+id/ringbox" android:layout_width="40dp" android:layout_height="40dp">
                           <ImageView android:id="@+id/ring" android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/ic_ring" />
                           <TextView android:id="@+id/ringtxt" android:layout_width="match_parent" android:layout_height="match_parent"
                               android:gravity="center" android:textColor="#8F7CF0" android:textSize="17sp" android:textStyle="bold" />
@@ -1039,7 +1063,7 @@ jobs:
                   </LinearLayout>
                   <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
                       android:orientation="horizontal" android:gravity="center_vertical">
-                      <FrameLayout android:layout_width="36dp" android:layout_height="36dp">
+                      <FrameLayout android:id="@+id/ringbox" android:layout_width="36dp" android:layout_height="36dp">
                           <ImageView android:id="@+id/ring" android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/ic_ring" />
                           <TextView android:id="@+id/ringtxt" android:layout_width="match_parent" android:layout_height="match_parent"
                               android:gravity="center" android:textColor="#8F7CF0" android:textSize="14sp" android:textStyle="bold" />
@@ -1062,29 +1086,43 @@ jobs:
               <ImageView android:id="@+id/bg_image" android:layout_width="match_parent" android:layout_height="match_parent"
                   android:scaleType="centerCrop" android:visibility="gone" />
               <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
-                  android:orientation="vertical" android:padding="12dp" android:gravity="top">
-                  <TextView android:id="@+id/label" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#8F7CF0" android:textSize="10.5sp" android:includeFontPadding="false" android:textStyle="bold" android:letterSpacing="0.04" android:singleLine="true" />
-                  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-                      android:orientation="horizontal" android:gravity="center_vertical" android:layout_marginTop="3dp">
-                      <ImageView android:id="@+id/pauseic" android:layout_width="18dp" android:layout_height="18dp"
-                          android:src="@drawable/ic_pause" android:layout_marginEnd="6dp" android:visibility="gone" />
-                      <TextView android:id="@+id/timer" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                  android:orientation="vertical" android:padding="8dp" android:gravity="top">
+                  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp" android:layout_marginBottom="3dp">
+                      <TextView android:id="@+id/timer" android:layout_width="0dp" android:layout_weight="1.2" android:layout_height="wrap_content"
                           android:textColor="#FFFFFF" android:textStyle="bold" android:maxLines="1" android:includeFontPadding="false"
-                          android:autoSizeTextType="uniform" android:autoSizeMinTextSize="12sp" android:autoSizeMaxTextSize="28sp" />
+                          android:autoSizeTextType="uniform" android:autoSizeMinTextSize="10sp" android:autoSizeMaxTextSize="22sp" />
+                      <TextView android:id="@+id/label" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                          android:gravity="end" android:textColor="#8F7CF0" android:textSize="9sp" android:textStyle="bold" android:maxLines="2" android:includeFontPadding="false" />
                   </LinearLayout>
-                  <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" />
-                  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-                      android:orientation="horizontal" android:gravity="center_vertical">
-                      <FrameLayout android:layout_width="36dp" android:layout_height="36dp">
-                          <ImageView android:id="@+id/ring" android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/ic_ring" />
-                          <TextView android:id="@+id/ringtxt" android:layout_width="match_parent" android:layout_height="match_parent"
-                              android:gravity="center" android:textColor="#8F7CF0" android:textSize="14sp" android:textStyle="bold" />
-                      </FrameLayout>
-                      <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
-                          android:orientation="vertical" android:layout_marginStart="8dp">
-                          <TextView android:id="@+id/nextlbl" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#9A9AA0" android:textSize="10sp" android:includeFontPadding="false" android:singleLine="true" android:ellipsize="end" />
-                          <TextView android:id="@+id/nextsubj" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:textSize="13sp" android:includeFontPadding="false" android:textStyle="bold" android:singleLine="true" android:ellipsize="end" />
-                      </LinearLayout>
+                  <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="vertical">
+                  <LinearLayout android:id="@+id/row1" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp">
+                      <TextView android:id="@+id/t1" android:layout_width="16dp" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#9A9AA0" android:textSize="9.5sp" />
+                      <TextView android:id="@+id/s1" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#FFFFFF" android:textSize="10sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row2" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp">
+                      <TextView android:id="@+id/t2" android:layout_width="16dp" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#9A9AA0" android:textSize="9.5sp" />
+                      <TextView android:id="@+id/s2" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#FFFFFF" android:textSize="10sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row3" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp">
+                      <TextView android:id="@+id/t3" android:layout_width="16dp" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#9A9AA0" android:textSize="9.5sp" />
+                      <TextView android:id="@+id/s3" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#FFFFFF" android:textSize="10sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row4" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp">
+                      <TextView android:id="@+id/t4" android:layout_width="16dp" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#9A9AA0" android:textSize="9.5sp" />
+                      <TextView android:id="@+id/s4" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#FFFFFF" android:textSize="10sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row5" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp">
+                      <TextView android:id="@+id/t5" android:layout_width="16dp" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#9A9AA0" android:textSize="9.5sp" />
+                      <TextView android:id="@+id/s5" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#FFFFFF" android:textSize="10sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row6" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp">
+                      <TextView android:id="@+id/t6" android:layout_width="16dp" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#9A9AA0" android:textSize="9.5sp" />
+                      <TextView android:id="@+id/s6" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#FFFFFF" android:textSize="10sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row7" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp">
+                      <TextView android:id="@+id/t7" android:layout_width="16dp" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#9A9AA0" android:textSize="9.5sp" />
+                      <TextView android:id="@+id/s7" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#FFFFFF" android:textSize="10sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
                   </LinearLayout>
               </LinearLayout>
           </FrameLayout>
@@ -1226,7 +1264,6 @@ jobs:
 
           /* ---- блок как на виджете ---- */
           .hero-box{display:flex;gap:12px;padding:16px 18px;background:var(--card);border:1px solid var(--line);border-radius:28px;box-shadow:var(--shadow);color:var(--text)}
-          #hero{margin:6px 16px 4px}
           .h-l{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:space-between;gap:12px}
           .h-lbl{font-size:.7rem;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--accent)}
           .h-big{display:flex;align-items:center;gap:8px;margin-top:4px;font-size:1.6rem;font-weight:800;line-height:1.1;color:var(--text);white-space:nowrap}
@@ -1336,7 +1373,6 @@ jobs:
               <div class="title">Расписание</div>
             </div>
           </header>
-          <section id="hero" class="hero-box"></section>
           <nav id="chips"></nav>
           <main id="pager"></main>
 
@@ -1604,11 +1640,11 @@ jobs:
             var SL=DATA.lessons[showDay]||[];
             var big=finished?'<span class="h-pause"><i></i><i></i></span>Уроков нет':(cur<0?rem+' мин':Math.floor(rem/60)+':'+('0'+rem%60).slice(-2));
             var nl,ns,ring;
-            if(finished){nl=SHORT[showDay]+' в '+hmS(B[0]?B[0][0]:30600)+':';ns=SL[0]||'—';ring='✓';}
+            if(finished){nl=SHORT[showDay]+' в '+hmS(B[0]?B[0][0]:30600)+':';ns=SL[0]||'—';ring='';}
             else{
               var k=cur>=0?cur+1:up;
               if(k>=0&&k<L.length&&B[k]){nl=(cur>=0?'Дальше':'Урок '+(k+1))+' в '+hmS(B[k][0])+':';ns=L[k];ring=k+1;}
-              else{nl='Последний урок';ns='Скоро домой';ring='✓';}
+              else{nl='Последний урок';ns='Скоро домой';ring='';}
             }
             var li='';
             for(var j=0;j<SL.length;j++){
@@ -1620,10 +1656,10 @@ jobs:
               li+='<div class="'+cls+'"><b>'+(j+1)+'.</b>'+esc(sn(SL[j]))+'</div>';
             }
             return '<div class="h-l"><div><div class="h-lbl">'+esc(label)+'</div><div class="h-big">'+big+'</div></div>'
-              +'<div class="h-next"><div class="h-ring">'+ring+'</div><div class="h-nt"><div class="h-nl">'+esc(nl)+'</div><div class="h-ns">'+esc(sn(ns))+'</div></div></div></div>'
+              +'<div class="h-next">'+(ring!==''?'<div class="h-ring">'+ring+'</div>':'')+'<div class="h-nt"><div class="h-nl">'+esc(nl)+'</div><div class="h-ns">'+esc(sn(ns))+'</div></div></div></div>'
               +'<div class="h-r"><div class="h-day">'+SHORT[showDay].toUpperCase()+'</div>'+li+'</div>';
           }
-          function renderHero(){ var h=heroHTML(); $('hero').innerHTML=h; $('wprev').innerHTML=h; }
+          function renderHero(){ $('wprev').innerHTML=heroHTML(); }
 
           function paintWidget() {
             var t = getWidgetTheme(), p = $('wprev');
