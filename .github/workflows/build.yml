@@ -10,14 +10,23 @@ jobs:
       - uses: actions/checkout@v4
       - name: Generate project files
         run: |
+          mkdir -p "app"
+          mkdir -p "app/src/main"
+          mkdir -p "app/src/main/assets"
           mkdir -p "app/src/main/java/com/example/schedule9a"
+          mkdir -p "app/src/main/res/drawable"
           mkdir -p "app/src/main/res/layout"
+          mkdir -p "app/src/main/res/mipmap-anydpi-v26"
           mkdir -p "app/src/main/res/values"
           mkdir -p "app/src/main/res/xml"
-          mkdir -p "app/src/main/res/drawable"
-          mkdir -p "app/src/main/res/mipmap-anydpi-v26"
-          mkdir -p "app/src/main/assets"
           mkdir -p "gradle/wrapper"
+
+          cat > 'build.gradle.kts' <<'FILE_END'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          FILE_END
 
           cat > 'app/build.gradle.kts' <<'FILE_END'
           plugins {
@@ -31,8 +40,8 @@ jobs:
                   applicationId = "com.example.schedule9a"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0"
+                  versionCode = 2
+                  versionName = "2.0"
               }
               compileOptions {
                   sourceCompatibility = JavaVersion.VERSION_17
@@ -43,6 +52,27 @@ jobs:
           dependencies {
               implementation("androidx.core:core-ktx:1.12.0")
           }
+          FILE_END
+
+          cat > 'gradle.properties' <<'FILE_END'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          FILE_END
+
+          cat > 'gradle/wrapper/gradle-wrapper.properties' <<'FILE_END'
+          distributionBase=GRADLE_USER_HOME
+          distributionPath=wrapper/dists
+          distributionUrl=https\://services.gradle.org/distributions/gradle-8.7-bin.zip
+          zipStoreBase=GRADLE_USER_HOME
+          zipStorePath=wrapper/dists
+          FILE_END
+
+          cat > 'settings.gradle.kts' <<'FILE_END'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "Schedule9A"
+          include(":app")
           FILE_END
 
           cat > 'app/src/main/AndroidManifest.xml' <<'FILE_END'
@@ -93,204 +123,8 @@ jobs:
                       </intent-filter>
                       <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info_square" />
                   </receiver>
-                  <provider
-                      android:name="androidx.core.content.FileProvider"
-                      android:authorities="${applicationId}.provider"
-                      android:exported="false"
-                      android:grantUriPermissions="true">
-                      <meta-data
-                          android:name="android.support.FILE_PROVIDER_PATHS"
-                          android:resource="@xml/file_paths" />
-                  </provider>
               </application>
           </manifest>
-          FILE_END
-
-          cat > 'app/src/main/res/xml/file_paths.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <paths xmlns:android="http://schemas.android.com/apk/res/android">
-              <files-path name="images" path="." />
-          </paths>
-          FILE_END
-
-          cat > 'app/src/main/java/com/example/schedule9a/Schedule.kt' <<'FILE_END'
-          package com.example.schedule9a
-
-          import android.content.Context
-          import org.json.JSONObject
-          import java.time.LocalDateTime
-          import java.time.LocalTime
-
-          object Schedule {
-              val defaultLessons: List<List<String>> = listOf(
-                  listOf("Разговор о важном", "Английский язык", "Русский язык", "Физика", "Информатика", "География", "Математика"),
-                  listOf("Литература", "Математика", "Математика", "Труд (технология)", "Русский язык", "Физкультура", "ОБЗР"),
-                  listOf("Физика", "Биология", "Математика", "География", "Физкультура", "Литература", "Химия"),
-                  listOf("Математика", "Физкультура", "Русский язык", "Английский язык", "История", "Химия"),
-                  listOf("Физика", "Математика", "Литература", "Биология", "История", "Английский язык", "Обществознание"),
-              )
-
-              private val defaultBellsHm: List<Pair<Pair<Int, Int>, Pair<Int, Int>>> = listOf(
-                  (8 to 30) to (9 to 10),
-                  (9 to 20) to (10 to 0),
-                  (10 to 15) to (10 to 55),
-                  (11 to 10) to (11 to 50),
-                  (12 to 5) to (12 to 45),
-                  (12 to 55) to (13 to 35),
-                  (13 to 40) to (14 to 20),
-              )
-
-              private val defaultBells: List<Pair<Int, Int>> = defaultBellsHm.map { (s, e) ->
-                  (s.first * 3600 + s.second * 60) to (e.first * 3600 + e.second * 60)
-              }
-
-              val dayNames = listOf("Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье")
-              val months = listOf("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
-
-              class Data(val lessons: List<List<String>>, val bells: List<Pair<Int, Int>>)
-
-              fun load(ctx: Context): Data {
-                  val json = ctx.getSharedPreferences("ui", Context.MODE_PRIVATE).getString("schedule", null)
-                      ?: return Data(defaultLessons, defaultBells)
-                  return try {
-                      val o = JSONObject(json)
-                      val la = o.getJSONArray("lessons")
-                      val lessons = (0 until la.length()).map { d ->
-                          val da = la.getJSONArray(d)
-                          (0 until da.length()).map { i -> da.getString(i) }
-                      }
-                      val ba = o.getJSONArray("bells")
-                      val bells = (0 until ba.length()).map { i ->
-                          val e = ba.getJSONArray(i)
-                          e.getInt(0) to e.getInt(1)
-                      }
-                      if (lessons.isEmpty() || bells.isEmpty()) Data(defaultLessons, defaultBells)
-                      else Data(lessons, bells)
-                  } catch (e: Exception) {
-                      Data(defaultLessons, defaultBells)
-                  }
-              }
-
-              class State(
-                  val dayIndex: Int,
-                  val current: Int,
-                  val label: String,
-                  val caption: String,
-                  val remainingMs: Long?,
-                  val idleText: String,
-                  val nextChange: LocalDateTime,
-                  val nowSec: Int,
-              )
-
-              fun short(name: String): String = when (name) {
-                  "Английский язык" -> "Английский"
-                  "Русский язык" -> "Русский"
-                  "Труд (технология)" -> "Технология"
-                  "Разговор о важном" -> "Разговор"
-                  "Обществознание" -> "Обществозн."
-                  else -> name
-              }
-
-              fun state(data: Data, now: LocalDateTime): State {
-                  val dow = now.dayOfWeek.value
-                  val day = now.toLocalDate()
-                  val tomorrow = day.plusDays(1).atTime(0, 1)
-                  val nowMs = now.toLocalTime().toNanoOfDay() / 1_000_000
-                  val nowSec = (nowMs / 1000).toInt()
-                  if (dow > 5) return State(0, -1, "Выходной", "в понедельник уроки с 8:30", null, "—", tomorrow, nowSec)
-                  val lessonsToday = data.lessons.getOrElse(dow - 1) { emptyList() }
-                  val n = lessonsToday.size
-                  if (n == 0) return State(0, -1, "Нет уроков", "", null, "—", tomorrow, nowSec)
-                  for (i in 0 until n) {
-                      if (i >= data.bells.size) break
-                      val (s, e) = data.bells[i]
-                      if (nowMs >= s * 1000L && nowMs < e * 1000L)
-                          return State(dow - 1, i, "Урок ${i + 1}", "до звонка", e * 1000L - nowMs, "",
-                              day.atTime(LocalTime.ofSecondOfDay(e.toLong())), nowSec)
-                      if (nowMs < s * 1000L)
-                          return State(dow - 1, -1, if (i == 0) "До первого урока" else "Перемена", "до урока ${i + 1}",
-                              s * 1000L - nowMs, "", day.atTime(LocalTime.ofSecondOfDay(s.toLong())), nowSec)
-                  }
-                  return State(dow - 1, -1, "Уроки закончились", "хорошего вечера", null, "✓", tomorrow, nowSec)
-              }
-          }
-          FILE_END
-
-          cat > 'app/src/main/java/com/example/schedule9a/WidgetThemes.kt' <<'FILE_END'
-          package com.example.schedule9a
-
-          import android.content.Context
-          import android.graphics.Color
-          import org.json.JSONObject
-
-          object WidgetThemes {
-              class T(
-                  val name: String, val bg1: String, val bg2: String, val text: String,
-                  val muted: String, val acc: String, val light: Boolean, val bgRes: Int, val rowRes: Int,
-              ) {
-                  val textC = Color.parseColor(text)
-                  val mutedC = Color.parseColor(muted)
-                  val accC = Color.parseColor(acc)
-                  val bgC = Color.parseColor(bg1)
-              }
-
-              val all: List<T> = listOf(
-                  T("Графит", "#2A2A30", "#111114", "#FFFFFF", "#9A9AA0", "#FFFFFF", false, R.drawable.widget_bg_0, R.drawable.row_on_0),
-                  T("Полночь", "#0B0B0B", "#000000", "#FFFFFF", "#8A8A8A", "#FF6B6B", false, R.drawable.widget_bg_1, R.drawable.row_on_1),
-                  T("Бордо", "#7A0F1E", "#3A0610", "#FFEDEE", "#E0A0A6", "#FFFFFF", false, R.drawable.widget_bg_2, R.drawable.row_on_2),
-                  T("Океан", "#1E3A5F", "#0B1B33", "#FFFFFF", "#9DB6D6", "#7CC4FF", false, R.drawable.widget_bg_3, R.drawable.row_on_3),
-                  T("Фиолет", "#4B2A7A", "#1E1033", "#FFFFFF", "#BBA6DB", "#D1B3FF", false, R.drawable.widget_bg_4, R.drawable.row_on_4),
-                  T("Закат", "#F2674A", "#A82A5A", "#FFFFFF", "#FFE0D6", "#FFFFFF", false, R.drawable.widget_bg_5, R.drawable.row_on_5),
-                  T("Роза", "#C2185B", "#6A0F3A", "#FFFFFF", "#F7B6D0", "#FFFFFF", false, R.drawable.widget_bg_6, R.drawable.row_on_6),
-                  T("Янтарь", "#5A3A12", "#2A1A06", "#FFF3E0", "#D2B48C", "#FFB74D", false, R.drawable.widget_bg_7, R.drawable.row_on_7),
-                  T("Сталь", "#3A4350", "#1B2028", "#FFFFFF", "#A5B0BD", "#E3E8EE", false, R.drawable.widget_bg_8, R.drawable.row_on_8),
-                  T("Светлая", "#FFFFFF", "#EDEDF2", "#1B1B1F", "#6B6B73", "#8B0000", true, R.drawable.widget_bg_9, R.drawable.row_on_9),
-                  T("Песок", "#F7EDDD", "#E9D8BC", "#4A1410", "#8A5A45", "#8E2A1C", true, R.drawable.widget_bg_10, R.drawable.row_on_10),
-                  T("Лёд", "#E8F1FA", "#C9DDF0", "#12304F", "#5A7896", "#1565C0", true, R.drawable.widget_bg_11, R.drawable.row_on_11),
-              )
-
-              const val CUSTOM = 12
-              val total = all.size + 1
-
-              fun index(ctx: Context): Int =
-                  ctx.getSharedPreferences("ui", Context.MODE_PRIVATE).getInt("wtheme", 0).coerceIn(0, total - 1)
-
-              fun current(ctx: Context): T {
-                  val i = index(ctx)
-                  if (i < all.size) return all[i]
-                  return custom(ctx)
-              }
-
-              private fun custom(ctx: Context): T {
-                  val json = ctx.getSharedPreferences("ui", Context.MODE_PRIVATE).getString("wcustom", null)
-                      ?: return all[0]
-                  return try {
-                      val o = JSONObject(json)
-                      val bg = o.getString("bg")
-                      val text = o.getString("text")
-                      val acc = o.getString("accent")
-                      val bgInt = Color.parseColor(bg)
-                      val textInt = Color.parseColor(text)
-                      val bg2 = darken(bgInt, 0.55f)
-                      val muted = blend(textInt, bgInt, 0.45f)
-                      T("Своя", bg, hex(bg2), text, hex(muted), acc, isLight(bgInt), 0, 0)
-                  } catch (e: Exception) { all[0] }
-              }
-
-              private fun isLight(c: Int): Boolean {
-                  val lum = 0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)
-                  return lum > 140
-              }
-              private fun darken(c: Int, f: Float): Int =
-                  Color.rgb((Color.red(c) * f).toInt(), (Color.green(c) * f).toInt(), (Color.blue(c) * f).toInt())
-              private fun blend(a: Int, b: Int, f: Float): Int =
-                  Color.rgb(
-                      (Color.red(a) * (1 - f) + Color.red(b) * f).toInt(),
-                      (Color.green(a) * (1 - f) + Color.green(b) * f).toInt(),
-                      (Color.blue(a) * (1 - f) + Color.blue(b) * f).toInt(),
-                  )
-              private fun hex(c: Int): String = String.format("#%06X", 0xFFFFFF and c)
-          }
           FILE_END
 
           cat > 'app/src/main/java/com/example/schedule9a/BaseWidget.kt' <<'FILE_END'
@@ -304,7 +138,6 @@ jobs:
           import android.content.Context
           import android.content.Intent
           import android.graphics.BitmapFactory
-          import android.graphics.Color
           import android.os.Build
           import android.view.View
           import android.widget.RemoteViews
@@ -336,22 +169,24 @@ jobs:
                   }
               }
 
-              private class Cfg(val cls: Class<*>, val layout: Int, val rows: Int, val windowed: Boolean, val hasDate: Boolean, val fade: Boolean = false)
+              // rows: сколько строк списка уроков в макете; ring: есть ли кольцо + «следующий урок»
+              private class Cfg(val cls: Class<*>, val layout: Int, val rows: Int, val ring: Boolean)
 
               companion object {
                   private const val ACTION_REFRESH = "com.example.schedule9a.REFRESH"
+                  private val days = listOf("Пн", "Вт", "Ср", "Чт", "Пт")
 
                   private val cfgs = listOf(
-                      Cfg(TinyWidget::class.java, R.layout.widget_tiny, 0, true, false),
-                      Cfg(SmallWidget::class.java, R.layout.widget_small, 1, true, false),
-                      Cfg(MediumWidget::class.java, R.layout.widget_medium, 3, true, true),
-                      Cfg(LargeWidget::class.java, R.layout.widget_large, 7, false, true),
-                      Cfg(SquareWidget::class.java, R.layout.widget_square, 7, false, false, true),
+                      Cfg(TinyWidget::class.java, R.layout.widget_tiny, 0, false),
+                      Cfg(SmallWidget::class.java, R.layout.widget_small, 0, true),
+                      Cfg(MediumWidget::class.java, R.layout.widget_medium, 7, true),
+                      Cfg(LargeWidget::class.java, R.layout.widget_large, 7, true),
+                      Cfg(SquareWidget::class.java, R.layout.widget_square, 0, true),
                   )
 
-                  private val rows = intArrayOf(R.id.row1, R.id.row2, R.id.row3, R.id.row4, R.id.row5, R.id.row6, R.id.row7)
-                  private val times = intArrayOf(R.id.t1, R.id.t2, R.id.t3, R.id.t4, R.id.t5, R.id.t6, R.id.t7)
-                  private val subjects = intArrayOf(R.id.s1, R.id.s2, R.id.s3, R.id.s4, R.id.s5, R.id.s6, R.id.s7)
+                  private val rowIds = intArrayOf(R.id.row1, R.id.row2, R.id.row3, R.id.row4, R.id.row5, R.id.row6, R.id.row7)
+                  private val numIds = intArrayOf(R.id.t1, R.id.t2, R.id.t3, R.id.t4, R.id.t5, R.id.t6, R.id.t7)
+                  private val subIds = intArrayOf(R.id.s1, R.id.s2, R.id.s3, R.id.s4, R.id.s5, R.id.s6, R.id.s7)
 
                   private fun pending(ctx: Context) = PendingIntent.getBroadcast(
                       ctx, 0, Intent(ctx, MediumWidget::class.java).setAction(ACTION_REFRESH),
@@ -366,7 +201,13 @@ jobs:
                       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                   )
 
-                  private fun hm(sec: Int) = "%02d:%02d".format(sec / 3600, sec % 3600 / 60)
+                  private fun hm(sec: Int) = "${sec / 3600}:" + "%02d".format(sec % 3600 / 60)
+
+                  private fun name(s: String) = when (s) {
+                      "Английский язык" -> "Английский"
+                      "Труд (технология)" -> "Технология"
+                      else -> s
+                  }
 
                   fun updateAll(ctx: Context) {
                       val mgr = AppWidgetManager.getInstance(ctx)
@@ -386,109 +227,90 @@ jobs:
                       scheduleNext(ctx, next)
                   }
 
-                  private fun remainingText(st: Schedule.State): String {
-                      val min = (((st.remainingMs ?: 0L) + 59_999L) / 60_000L).toInt()
-                      return if (st.label == "Перемена") "$min мин" else "%d:%02d".format(min / 60, min % 60)
-                  }
-
                   private fun build(ctx: Context, c: Cfg, now: LocalDateTime, data: Schedule.Data, st: Schedule.State): RemoteViews {
                       val th = WidgetThemes.current(ctx)
-                      val rgbText = th.textC and 0xFFFFFF
-                      val rgbMuted = th.mutedC and 0xFFFFFF
-                      val list = data.lessons.getOrElse(st.dayIndex) { emptyList() }
-                      val isWeekday = now.dayOfWeek.value <= 5
                       val rv = RemoteViews(ctx.packageName, c.layout)
-
                       rv.setOnClickPendingIntent(R.id.root, launchPending(ctx))
 
-                      // Загрузка картинки виджета
-                      val imgFile = File(ctx.filesDir, "widget_bg_custom.png")
-                      if (imgFile.exists()) {
-                          val bmp = BitmapFactory.decodeFile(imgFile.absolutePath)
-                          if (bmp != null) {
-                              rv.setImageViewBitmap(R.id.bg_image, bmp)
-                              rv.setViewVisibility(R.id.bg_image, View.VISIBLE)
-                          }
+                      val img = File(ctx.filesDir, "widget_bg_custom.png")
+                      val bmp = if (img.exists()) BitmapFactory.decodeFile(img.absolutePath) else null
+                      if (bmp != null) {
+                          rv.setImageViewBitmap(R.id.bg_image, bmp)
+                          rv.setViewVisibility(R.id.bg_image, View.VISIBLE)
                       } else {
                           rv.setViewVisibility(R.id.bg_image, View.GONE)
-                          if (th.bgRes != 0) {
-                              rv.setInt(R.id.root, "setBackgroundResource", th.bgRes)
-                          } else {
-                              rv.setInt(R.id.root, "setBackgroundColor", th.bgC)
-                          }
+                          if (th.bgRes != 0) rv.setInt(R.id.root, "setBackgroundResource", th.bgRes)
+                          else rv.setInt(R.id.root, "setBackgroundColor", th.bgC)
                       }
 
-                      rv.setTextColor(R.id.label, th.mutedC)
-                      rv.setTextColor(R.id.caption, th.mutedC)
-                      rv.setTextColor(R.id.timer, th.accC)
-                      rv.setTextColor(R.id.idle, th.accC)
+                      val finished = st.remainingMs == null
+                      val dow = now.dayOfWeek.value
+                      // после уроков и в выходные показываем следующий учебный день
+                      val showDay = if (finished) (if (dow in 1..4) dow else 0) else st.dayIndex
+                      val list = data.lessons.getOrElse(showDay) { emptyList() }
 
-                      if (c.hasDate) {
-                          rv.setTextViewText(
-                              R.id.date,
-                              "${Schedule.dayNames[now.dayOfWeek.value - 1]}, ${now.dayOfMonth} ${Schedule.months[now.monthValue - 1]}",
-                          )
-                          rv.setTextColor(R.id.date, th.mutedC)
-                          rv.setTextColor(R.id.wtitle, th.textC)
+                      val min = (((st.remainingMs ?: 0L) + 59_999L) / 60_000L).toInt()
+                      val isBreak = st.current < 0 && !finished
+                      val big = when {
+                          finished -> "Уроков нет"
+                          isBreak -> "$min мин"
+                          else -> "%d:%02d".format(min / 60, min % 60)
                       }
 
-                      val ref = when {
-                          st.current >= 0 -> st.current
-                          !isWeekday -> 0
-                          else -> (0 until list.size).firstOrNull { it < data.bells.size && data.bells[it].first > st.nowSec } ?: list.size
-                      }
-                      val start = if (!c.windowed) 0 else if (ref >= list.size) -1 else ref
-                      for (i in 0 until c.rows) {
-                          if (start < 0) {
-                              if (i == 0) {
-                                  rv.setViewVisibility(rows[i], View.VISIBLE)
-                                  rv.setTextViewText(times[i], "")
-                                  rv.setTextViewText(subjects[i], "На сегодня всё")
-                                  if (th.rowRes != 0) rv.setInt(rows[i], "setBackgroundResource", 0)
-                                  else rv.setInt(rows[i], "setBackgroundColor", Color.TRANSPARENT)
-                                  rv.setTextColor(subjects[i], th.textC)
-                              } else {
-                                  rv.setViewVisibility(rows[i], View.GONE)
-                              }
-                              continue
-                          }
-                          val k = start + i
-                          if (k >= list.size || k >= data.bells.size) { rv.setViewVisibility(rows[i], View.GONE); continue }
-                          rv.setViewVisibility(rows[i], View.VISIBLE)
-                          rv.setTextViewText(times[i], hm(data.bells[k].first))
-                          rv.setTextViewText(subjects[i], if (c.fade) Schedule.short(list[k]) else list[k])
-                          val on = k == st.current
-                          val past = !c.windowed && isWeekday &&
-                              (if (st.current != -1) k < st.current else data.bells[k].second <= st.nowSec)
-                          if (th.rowRes != 0) {
-                              rv.setInt(rows[i], "setBackgroundResource", if (on) th.rowRes else 0)
-                          } else {
-                              val bgc = if (on) Color.argb(0x44, Color.red(th.accC), Color.green(th.accC), Color.blue(th.accC)) else Color.TRANSPARENT
-                              rv.setInt(rows[i], "setBackgroundColor", bgc)
-                          }
-                          if (c.fade) {
-                              val a = if (k < ref) 0x55 else (0xFF - 0x1E * (k - ref)).coerceAtLeast(0x66)
-                              rv.setTextColor(subjects[i], if (on) th.accC else (a shl 24) or rgbText)
-                              rv.setTextColor(times[i], (a shl 24) or rgbMuted)
-                          } else {
-                              rv.setTextColor(times[i], th.mutedC)
-                              rv.setTextColor(
-                                  subjects[i],
-                                  if (on) th.accC else if (past) (0x66 shl 24) or rgbText else th.textC,
-                              )
-                          }
-                      }
-
-                      rv.setTextViewText(R.id.label, st.label)
-                      rv.setTextViewText(R.id.caption, st.caption)
-                      if (st.remainingMs != null) {
-                          rv.setViewVisibility(R.id.timer, View.VISIBLE)
-                          rv.setViewVisibility(R.id.idle, View.GONE)
-                          rv.setTextViewText(R.id.timer, remainingText(st))
+                      val upcoming = (0 until list.size).firstOrNull { it < data.bells.size && data.bells[it].first > st.nowSec } ?: -1
+                      val k = if (st.current >= 0) st.current + 1 else upcoming
+                      val nextLbl: String
+                      val nextSubj: String
+                      val ringTxt: String
+                      if (finished) {
+                          val s0 = data.bells.firstOrNull()?.first ?: 30600
+                          nextLbl = "${days[showDay]} в ${hm(s0)}:"
+                          nextSubj = list.firstOrNull()?.let { name(it) } ?: "—"
+                          ringTxt = "✓"
+                      } else if (k >= 0 && k < list.size && k < data.bells.size) {
+                          nextLbl = (if (st.current >= 0) "Дальше" else "Урок ${k + 1}") + " в ${hm(data.bells[k].first)}:"
+                          nextSubj = name(list[k])
+                          ringTxt = "${k + 1}"
                       } else {
-                          rv.setViewVisibility(R.id.timer, View.GONE)
-                          rv.setViewVisibility(R.id.idle, View.VISIBLE)
-                          rv.setTextViewText(R.id.idle, st.idleText)
+                          nextLbl = "Последний урок"
+                          nextSubj = "Скоро домой"
+                          ringTxt = "✓"
+                      }
+
+                      rv.setTextViewText(R.id.label, st.label.uppercase())
+                      rv.setTextColor(R.id.label, th.accC)
+                      rv.setTextViewText(R.id.timer, big)
+                      rv.setTextColor(R.id.timer, th.textC)
+                      rv.setViewVisibility(R.id.pauseic, if (finished) View.VISIBLE else View.GONE)
+                      rv.setInt(R.id.pauseic, "setColorFilter", th.accC)
+                      rv.setTextColor(R.id.nextlbl, th.mutedC)
+
+                      if (c.ring) {
+                          rv.setTextViewText(R.id.nextlbl, nextLbl)
+                          rv.setTextViewText(R.id.nextsubj, nextSubj)
+                          rv.setTextColor(R.id.nextsubj, th.textC)
+                          rv.setInt(R.id.ring, "setColorFilter", th.accC)
+                          rv.setTextViewText(R.id.ringtxt, ringTxt)
+                          rv.setTextColor(R.id.ringtxt, th.accC)
+                      } else {
+                          rv.setTextViewText(R.id.nextlbl, "$nextLbl $nextSubj")
+                      }
+
+                      if (c.rows > 0) {
+                          rv.setTextViewText(R.id.pday, days[showDay].uppercase())
+                          rv.setTextColor(R.id.pday, th.mutedC)
+                          val rgbText = th.textC and 0xFFFFFF
+                          for (i in 0 until c.rows) {
+                              if (i >= list.size) { rv.setViewVisibility(rowIds[i], View.GONE); continue }
+                              rv.setViewVisibility(rowIds[i], View.VISIBLE)
+                              rv.setTextViewText(numIds[i], "${i + 1}.")
+                              rv.setTextViewText(subIds[i], name(list[i]))
+                              val on = !finished && i == st.current
+                              val past = !finished &&
+                                  (if (st.current >= 0) i < st.current else i < data.bells.size && data.bells[i].second <= st.nowSec)
+                              rv.setTextColor(numIds[i], th.mutedC)
+                              rv.setTextColor(subIds[i], if (on) th.accC else if (past) (0x66 shl 24) or rgbText else th.textC)
+                          }
                       }
                       return rv
                   }
@@ -533,10 +355,10 @@ jobs:
 
               private lateinit var web: WebView
               private val prefs by lazy { getSharedPreferences("ui", MODE_PRIVATE) }
-              private val themeKeys = listOf("bordo", "rose", "sand", "slate", "cherry", "coral", "lavender", "ocean", "gold", "dusk", "mono", "peach", "custom")
+              private val themeKeys = listOf("night", "bordo", "rose", "sand", "slate", "cherry", "coral", "lavender", "ocean", "gold", "dusk", "mono", "peach", "custom")
               private val modes = listOf("auto", "light", "dark")
               private val sizes = listOf("s", "m", "l")
-              private var chromeColor = Color.parseColor("#FBF1F1")
+              private var chromeColor = Color.parseColor("#000000")
               private var firstChrome = true
 
               inner class Bridge {
@@ -590,8 +412,7 @@ jobs:
                       runOnUiThread {
                           try {
                               val bytes = Base64.decode(base64.split(",")[1], Base64.DEFAULT)
-                              val file = File(filesDir, "widget_bg_custom.png")
-                              file.writeBytes(bytes)
+                              File(filesDir, "widget_bg_custom.png").writeBytes(bytes)
                               BaseWidget.updateAll(this@MainActivity)
                           } catch (e: Exception) { e.printStackTrace() }
                       }
@@ -609,16 +430,13 @@ jobs:
                   @JavascriptInterface
                   fun saveAppImage(base64: String) {
                       prefs.edit().putString("app_bg_image", base64).apply()
-                      runOnUiThread {
-                          web.evaluateJavascript("document.body.style.backgroundImage = 'url($base64)'; document.body.style.backgroundSize = 'cover';", null)
-                      }
                   }
 
                   @JavascriptInterface
                   fun requestPinWidget(index: Int) {
                       runOnUiThread {
                           val mgr = AppWidgetManager.getInstance(this@MainActivity)
-                          val cls = when(index) {
+                          val cls = when (index) {
                               0 -> TinyWidget::class.java
                               1 -> SmallWidget::class.java
                               2 -> MediumWidget::class.java
@@ -636,8 +454,8 @@ jobs:
               private fun js(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
               private fun dataJson(): String {
-                  val p = (prefs.getString("p", "bordo") ?: "bordo").let { if (it in themeKeys) it else "bordo" }
-                  val m = (prefs.getString("m", "auto") ?: "auto").let { if (it in modes) it else "auto" }
+                  val p = (prefs.getString("p", "night") ?: "night").let { if (it in themeKeys) it else "night" }
+                  val m = (prefs.getString("m", "dark") ?: "dark").let { if (it in modes) it else "dark" }
                   val f = (prefs.getString("fs", "m") ?: "m").let { if (it in sizes) it else "m" }
                   val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
                   val data = Schedule.load(this)
@@ -717,7 +535,7 @@ jobs:
                   web.addJavascriptInterface(Bridge(), "Android")
                   setContentView(web)
                   paintChrome(chromeColor)
-                  setIconsDark(prefs.getBoolean("dark", false))
+                  setIconsDark(prefs.getBoolean("dark", true))
 
                   val html = assets.open("index.html").bufferedReader(Charsets.UTF_8).use { it.readText() }
                       .replace("__DATA__", dataJson())
@@ -733,299 +551,184 @@ jobs:
           }
           FILE_END
 
-          # --- layouts ---
-          # Меняем корень на FrameLayout и добавляем картинку фона
-          for f in tiny small medium large square; do
-            cat > "app/src/main/res/layout/widget_$f.xml" <<FILE_END
-          <?xml version="1.0" encoding="utf-8"?>
-          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
-              android:layout_width="match_parent" android:layout_height="match_parent"
-              android:id="@+id/root" android:background="@drawable/widget_bg">
-              <ImageView
-                  android:id="@+id/bg_image"
-                  android:layout_width="match_parent"
-                  android:layout_height="match_parent"
-                  android:scaleType="centerCrop"
-                  android:visibility="gone" />
-              <LinearLayout
-                  android:layout_width="match_parent" android:layout_height="match_parent"
-                  android:orientation="vertical" android:gravity="center" android:padding="6dp">
-          FILE_END
-          done
+          cat > 'app/src/main/java/com/example/schedule9a/Schedule.kt' <<'FILE_END'
+          package com.example.schedule9a
 
-          # Дописываем контент в каждый layout (немного дублируем из старого, но с правильной структурой)
-          cat >> 'app/src/main/res/layout/widget_tiny.xml' <<'FILE_END'
-              <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                  android:textColor="#9A9AA0" android:textSize="11sp" android:singleLine="true" />
-              <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                  android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" />
-              <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                  android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" android:visibility="gone" />
-              <TextView android:id="@+id/caption" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                  android:textColor="#9A9AA0" android:textSize="10sp" android:singleLine="true" />
-              </LinearLayout>
-          </FrameLayout>
-          FILE_END
+          import android.content.Context
+          import org.json.JSONObject
+          import java.time.LocalDateTime
+          import java.time.LocalTime
 
-          cat >> 'app/src/main/res/layout/widget_small.xml' <<'FILE_END'
-              <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-                  android:orientation="horizontal" android:gravity="center_vertical">
-                  <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-                      android:orientation="vertical">
-                      <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="10sp" android:paddingHorizontal="4dp" />
-                      <LinearLayout android:id="@+id/row1" android:layout_width="match_parent" android:layout_height="wrap_content"
-                              android:orientation="horizontal" android:paddingHorizontal="4dp" android:paddingVertical="1dp">
-                              <TextView android:id="@+id/t1" android:layout_width="34dp" android:layout_height="wrap_content"
-                                  android:textColor="#9A9AA0" android:textSize="10sp" />
-                              <TextView android:id="@+id/s1" android:layout_width="match_parent" android:layout_height="wrap_content"
-                                  android:textColor="#FFFFFF" android:textSize="13sp" android:singleLine="true" android:ellipsize="end" />
-                          </LinearLayout>
-                  </LinearLayout>
-                      <LinearLayout android:layout_width="wrap_content" android:layout_height="match_parent"
-                          android:orientation="vertical" android:gravity="center_vertical|end" android:paddingStart="6dp">
-                          <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                              android:textColor="#FFFFFF" android:textSize="20sp" android:textStyle="bold" />
-                          <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                              android:textColor="#FFFFFF" android:textSize="20sp" android:textStyle="bold" android:visibility="gone" />
-                          <TextView android:id="@+id/caption" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                              android:textColor="#9A9AA0" android:textSize="10sp" />
-                      </LinearLayout>
-              </LinearLayout>
-              </LinearLayout>
-          </FrameLayout>
-          FILE_END
+          object Schedule {
+              val defaultLessons: List<List<String>> = listOf(
+                  listOf("Разговор о важном", "Английский язык", "Русский язык", "Физика", "Информатика", "География", "Математика"),
+                  listOf("Литература", "Математика", "Математика", "Труд (технология)", "Русский язык", "Физкультура", "ОБЗР"),
+                  listOf("Физика", "Биология", "Математика", "География", "Физкультура", "Литература", "Химия"),
+                  listOf("Математика", "Физкультура", "Русский язык", "Английский язык", "История", "Химия"),
+                  listOf("Физика", "Математика", "Литература", "Биология", "История", "Английский язык", "Обществознание"),
+              )
 
-          cat >> 'app/src/main/res/layout/widget_medium.xml' <<'FILE_END'
-              <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-                  android:orientation="horizontal" android:layout_marginBottom="2dp">
-                  <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-                      android:id="@+id/wtitle" android:text="Расписание" android:textColor="#FFFFFF" android:textSize="13sp" android:textStyle="bold" />
-                  <TextView android:id="@+id/date" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                      android:textColor="#9A9AA0" android:textSize="10sp" android:layout_gravity="bottom" />
-              </LinearLayout>
-              <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
-                  android:orientation="horizontal">
-                  <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1.25"
-                      android:orientation="vertical">
-                      <LinearLayout android:id="@+id/row1" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:orientation="horizontal" android:paddingHorizontal="4dp" android:paddingVertical="1dp">
-                          <TextView android:id="@+id/t1" android:layout_width="34dp" android:layout_height="wrap_content"
-                              android:textColor="#9A9AA0" android:textSize="10sp" />
-                          <TextView android:id="@+id/s1" android:layout_width="match_parent" android:layout_height="wrap_content"
-                              android:textColor="#FFFFFF" android:textSize="12sp" android:singleLine="true" android:ellipsize="end" />
-                      </LinearLayout>
-                      <LinearLayout android:id="@+id/row2" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:orientation="horizontal" android:paddingHorizontal="4dp" android:paddingVertical="1dp">
-                          <TextView android:id="@+id/t2" android:layout_width="34dp" android:layout_height="wrap_content"
-                              android:textColor="#9A9AA0" android:textSize="10sp" />
-                          <TextView android:id="@+id/s2" android:layout_width="match_parent" android:layout_height="wrap_content"
-                              android:textColor="#FFFFFF" android:textSize="12sp" android:singleLine="true" android:ellipsize="end" />
-                      </LinearLayout>
-                      <LinearLayout android:id="@+id/row3" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:orientation="horizontal" android:paddingHorizontal="4dp" android:paddingVertical="1dp">
-                          <TextView android:id="@+id/t3" android:layout_width="34dp" android:layout_height="wrap_content"
-                              android:textColor="#9A9AA0" android:textSize="10sp" />
-                          <TextView android:id="@+id/s3" android:layout_width="match_parent" android:layout_height="wrap_content"
-                              android:textColor="#FFFFFF" android:textSize="12sp" android:singleLine="true" android:ellipsize="end" />
-                      </LinearLayout>
-                  </LinearLayout>
-                  <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
-                      android:orientation="vertical" android:gravity="center_vertical" android:paddingStart="6dp">
-                      <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="11sp" />
-                      <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" />
-                      <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" android:visibility="gone" />
-                      <TextView android:id="@+id/caption" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="11sp" />
-                  </LinearLayout>
-              </LinearLayout>
-              </LinearLayout>
-          </FrameLayout>
+              private val defaultBellsHm: List<Pair<Pair<Int, Int>, Pair<Int, Int>>> = listOf(
+                  (8 to 30) to (9 to 10),
+                  (9 to 20) to (10 to 0),
+                  (10 to 15) to (10 to 55),
+                  (11 to 10) to (11 to 50),
+                  (12 to 5) to (12 to 45),
+                  (12 to 55) to (13 to 35),
+                  (13 to 40) to (14 to 20),
+              )
+
+              private val defaultBells: List<Pair<Int, Int>> = defaultBellsHm.map { (s, e) ->
+                  (s.first * 3600 + s.second * 60) to (e.first * 3600 + e.second * 60)
+              }
+
+              val dayNames = listOf("Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье")
+              val months = listOf("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
+
+              class Data(val lessons: List<List<String>>, val bells: List<Pair<Int, Int>>)
+
+              fun load(ctx: Context): Data {
+                  val json = ctx.getSharedPreferences("ui", Context.MODE_PRIVATE).getString("schedule", null)
+                      ?: return Data(defaultLessons, defaultBells)
+                  return try {
+                      val o = JSONObject(json)
+                      val la = o.getJSONArray("lessons")
+                      val lessons = (0 until la.length()).map { d ->
+                          val da = la.getJSONArray(d)
+                          (0 until da.length()).map { i -> da.getString(i) }
+                      }
+                      val ba = o.getJSONArray("bells")
+                      val bells = (0 until ba.length()).map { i ->
+                          val e = ba.getJSONArray(i)
+                          e.getInt(0) to e.getInt(1)
+                      }
+                      if (lessons.isEmpty() || bells.isEmpty()) Data(defaultLessons, defaultBells)
+                      else Data(lessons, bells)
+                  } catch (e: Exception) {
+                      Data(defaultLessons, defaultBells)
+                  }
+              }
+
+              class State(
+                  val dayIndex: Int,
+                  val current: Int,
+                  val label: String,
+                  val caption: String,
+                  val remainingMs: Long?,
+                  val idleText: String,
+                  val nextChange: LocalDateTime,
+                  val nowSec: Int,
+              )
+
+              fun state(data: Data, now: LocalDateTime): State {
+                  val dow = now.dayOfWeek.value
+                  val day = now.toLocalDate()
+                  val tomorrow = day.plusDays(1).atTime(0, 1)
+                  val nowMs = now.toLocalTime().toNanoOfDay() / 1_000_000
+                  val nowSec = (nowMs / 1000).toInt()
+                  if (dow > 5) return State(0, -1, "Выходной", "в понедельник уроки с 8:30", null, "—", tomorrow, nowSec)
+                  val lessonsToday = data.lessons.getOrElse(dow - 1) { emptyList() }
+                  val n = lessonsToday.size
+                  if (n == 0) return State(0, -1, "Нет уроков", "", null, "—", tomorrow, nowSec)
+                  for (i in 0 until n) {
+                      if (i >= data.bells.size) break
+                      val (s, e) = data.bells[i]
+                      if (nowMs >= s * 1000L && nowMs < e * 1000L)
+                          return State(dow - 1, i, "Урок ${i + 1}", "до звонка", e * 1000L - nowMs, "",
+                              day.atTime(LocalTime.ofSecondOfDay(e.toLong())), nowSec)
+                      if (nowMs < s * 1000L)
+                          return State(dow - 1, -1, if (i == 0) "До первого урока" else "Перемена", "до урока ${i + 1}",
+                              s * 1000L - nowMs, "", day.atTime(LocalTime.ofSecondOfDay(s.toLong())), nowSec)
+                  }
+                  return State(dow - 1, -1, "Уроки закончились", "хорошего вечера", null, "✓", tomorrow, nowSec)
+              }
+          }
           FILE_END
 
-          cat >> 'app/src/main/res/layout/widget_large.xml' <<'FILE_END'
-              <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-                  android:orientation="horizontal" android:layout_marginBottom="4dp">
-                  <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-                      android:id="@+id/wtitle" android:text="Расписание" android:textColor="#FFFFFF" android:textSize="15sp" android:textStyle="bold" />
-                  <TextView android:id="@+id/date" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                      android:textColor="#9A9AA0" android:textSize="10sp" android:layout_gravity="bottom" />
-              </LinearLayout>
-              <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
-                  android:orientation="horizontal">
-                  <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1.25"
-                      android:orientation="vertical">
-                      <LinearLayout android:id="@+id/row1" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:orientation="horizontal" android:paddingHorizontal="4dp" android:paddingVertical="1dp">
-                          <TextView android:id="@+id/t1" android:layout_width="36dp" android:layout_height="wrap_content"
-                              android:textColor="#9A9AA0" android:textSize="10sp" />
-                          <TextView android:id="@+id/s1" android:layout_width="match_parent" android:layout_height="wrap_content"
-                              android:textColor="#FFFFFF" android:textSize="12sp" android:singleLine="true" android:ellipsize="end" />
-                      </LinearLayout>
-                      <LinearLayout android:id="@+id/row2" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:orientation="horizontal" android:paddingHorizontal="4dp" android:paddingVertical="1dp">
-                          <TextView android:id="@+id/t2" android:layout_width="36dp" android:layout_height="wrap_content"
-                              android:textColor="#9A9AA0" android:textSize="10sp" />
-                          <TextView android:id="@+id/s2" android:layout_width="match_parent" android:layout_height="wrap_content"
-                              android:textColor="#FFFFFF" android:textSize="12sp" android:singleLine="true" android:ellipsize="end" />
-                      </LinearLayout>
-                      <LinearLayout android:id="@+id/row3" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:orientation="horizontal" android:paddingHorizontal="4dp" android:paddingVertical="1dp">
-                          <TextView android:id="@+id/t3" android:layout_width="36dp" android:layout_height="wrap_content"
-                              android:textColor="#9A9AA0" android:textSize="10sp" />
-                          <TextView android:id="@+id/s3" android:layout_width="match_parent" android:layout_height="wrap_content"
-                              android:textColor="#FFFFFF" android:textSize="12sp" android:singleLine="true" android:ellipsize="end" />
-                      </LinearLayout>
-                      <LinearLayout android:id="@+id/row4" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:orientation="horizontal" android:paddingHorizontal="4dp" android:paddingVertical="1dp">
-                          <TextView android:id="@+id/t4" android:layout_width="36dp" android:layout_height="wrap_content"
-                              android:textColor="#9A9AA0" android:textSize="10sp" />
-                          <TextView android:id="@+id/s4" android:layout_width="match_parent" android:layout_height="wrap_content"
-                              android:textColor="#FFFFFF" android:textSize="12sp" android:singleLine="true" android:ellipsize="end" />
-                      </LinearLayout>
-                      <LinearLayout android:id="@+id/row5" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:orientation="horizontal" android:paddingHorizontal="4dp" android:paddingVertical="1dp">
-                          <TextView android:id="@+id/t5" android:layout_width="36dp" android:layout_height="wrap_content"
-                              android:textColor="#9A9AA0" android:textSize="10sp" />
-                          <TextView android:id="@+id/s5" android:layout_width="match_parent" android:layout_height="wrap_content"
-                              android:textColor="#FFFFFF" android:textSize="12sp" android:singleLine="true" android:ellipsize="end" />
-                      </LinearLayout>
-                      <LinearLayout android:id="@+id/row6" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:orientation="horizontal" android:paddingHorizontal="4dp" android:paddingVertical="1dp">
-                          <TextView android:id="@+id/t6" android:layout_width="36dp" android:layout_height="wrap_content"
-                              android:textColor="#9A9AA0" android:textSize="10sp" />
-                          <TextView android:id="@+id/s6" android:layout_width="match_parent" android:layout_height="wrap_content"
-                              android:textColor="#FFFFFF" android:textSize="12sp" android:singleLine="true" android:ellipsize="end" />
-                      </LinearLayout>
-                      <LinearLayout android:id="@+id/row7" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:orientation="horizontal" android:paddingHorizontal="4dp" android:paddingVertical="1dp">
-                          <TextView android:id="@+id/t7" android:layout_width="36dp" android:layout_height="wrap_content"
-                              android:textColor="#9A9AA0" android:textSize="10sp" />
-                          <TextView android:id="@+id/s7" android:layout_width="match_parent" android:layout_height="wrap_content"
-                              android:textColor="#FFFFFF" android:textSize="12sp" android:singleLine="true" android:ellipsize="end" />
-                      </LinearLayout>
-                  </LinearLayout>
-                  <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
-                      android:orientation="vertical" android:gravity="center_vertical" android:paddingStart="6dp">
-                      <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="11sp" />
-                      <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="26sp" android:textStyle="bold" />
-                      <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="26sp" android:textStyle="bold" android:visibility="gone" />
-                      <TextView android:id="@+id/caption" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="11sp" />
-                  </LinearLayout>
-              </LinearLayout>
-              </LinearLayout>
-          </FrameLayout>
+          cat > 'app/src/main/java/com/example/schedule9a/WidgetThemes.kt' <<'FILE_END'
+          package com.example.schedule9a
+
+          import android.content.Context
+          import android.graphics.Color
+          import org.json.JSONObject
+
+          object WidgetThemes {
+              class T(
+                  val name: String, val bg1: String, val bg2: String, val text: String,
+                  val muted: String, val acc: String, val light: Boolean, val bgRes: Int,
+              ) {
+                  val textC = Color.parseColor(text)
+                  val mutedC = Color.parseColor(muted)
+                  val accC = Color.parseColor(acc)
+                  val bgC = Color.parseColor(bg1)
+              }
+
+              val all: List<T> = listOf(
+                  T("Полночь", "#0B0B0D", "#000000", "#FFFFFF", "#8A8A92", "#8F7CF0", false, R.drawable.widget_bg_0),
+                  T("Графит", "#2A2A30", "#111114", "#FFFFFF", "#9A9AA0", "#FFFFFF", false, R.drawable.widget_bg_1),
+                  T("Бордо", "#7A0F1E", "#3A0610", "#FFEDEE", "#E0A0A6", "#FFFFFF", false, R.drawable.widget_bg_2),
+                  T("Океан", "#1E3A5F", "#0B1B33", "#FFFFFF", "#9DB6D6", "#7CC4FF", false, R.drawable.widget_bg_3),
+                  T("Фиолет", "#4B2A7A", "#1E1033", "#FFFFFF", "#BBA6DB", "#D1B3FF", false, R.drawable.widget_bg_4),
+                  T("Закат", "#F2674A", "#A82A5A", "#FFFFFF", "#FFE0D6", "#FFFFFF", false, R.drawable.widget_bg_5),
+                  T("Роза", "#C2185B", "#6A0F3A", "#FFFFFF", "#F7B6D0", "#FFFFFF", false, R.drawable.widget_bg_6),
+                  T("Янтарь", "#5A3A12", "#2A1A06", "#FFF3E0", "#D2B48C", "#FFB74D", false, R.drawable.widget_bg_7),
+                  T("Сталь", "#3A4350", "#1B2028", "#FFFFFF", "#A5B0BD", "#E3E8EE", false, R.drawable.widget_bg_8),
+                  T("Светлая", "#FFFFFF", "#EDEDF2", "#1B1B1F", "#6B6B73", "#8B0000", true, R.drawable.widget_bg_9),
+                  T("Песок", "#F7EDDD", "#E9D8BC", "#4A1410", "#8A5A45", "#8E2A1C", true, R.drawable.widget_bg_10),
+                  T("Лёд", "#E8F1FA", "#C9DDF0", "#12304F", "#5A7896", "#1565C0", true, R.drawable.widget_bg_11),
+              )
+
+              const val CUSTOM = 12
+              val total = all.size + 1
+
+              fun index(ctx: Context): Int =
+                  ctx.getSharedPreferences("ui", Context.MODE_PRIVATE).getInt("wtheme", 0).coerceIn(0, total - 1)
+
+              fun current(ctx: Context): T {
+                  val i = index(ctx)
+                  if (i < all.size) return all[i]
+                  return custom(ctx)
+              }
+
+              private fun custom(ctx: Context): T {
+                  val json = ctx.getSharedPreferences("ui", Context.MODE_PRIVATE).getString("wcustom", null)
+                      ?: return all[0]
+                  return try {
+                      val o = JSONObject(json)
+                      val bg = o.getString("bg")
+                      val text = o.getString("text")
+                      val acc = o.getString("accent")
+                      val bgInt = Color.parseColor(bg)
+                      val textInt = Color.parseColor(text)
+                      val bg2 = darken(bgInt, 0.55f)
+                      val muted = blend(textInt, bgInt, 0.45f)
+                      T("Своя", bg, hex(bg2), text, hex(muted), acc, isLight(bgInt), 0)
+                  } catch (e: Exception) { all[0] }
+              }
+
+              private fun isLight(c: Int): Boolean {
+                  val lum = 0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)
+                  return lum > 140
+              }
+              private fun darken(c: Int, f: Float): Int =
+                  Color.rgb((Color.red(c) * f).toInt(), (Color.green(c) * f).toInt(), (Color.blue(c) * f).toInt())
+              private fun blend(a: Int, b: Int, f: Float): Int =
+                  Color.rgb(
+                      (Color.red(a) * (1 - f) + Color.red(b) * f).toInt(),
+                      (Color.green(a) * (1 - f) + Color.green(b) * f).toInt(),
+                      (Color.blue(a) * (1 - f) + Color.blue(b) * f).toInt(),
+                  )
+              private fun hex(c: Int): String = String.format("#%06X", 0xFFFFFF and c)
+          }
           FILE_END
 
-          cat >> 'app/src/main/res/layout/widget_square.xml' <<'FILE_END'
-              <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-                  android:orientation="horizontal" android:gravity="center_vertical" android:layout_marginBottom="2dp"
-                  android:paddingHorizontal="3dp">
-                  <TextView android:id="@+id/timer" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                      android:textColor="#FFFFFF" android:textSize="22sp" android:textStyle="bold" />
-                  <TextView android:id="@+id/idle" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                      android:textColor="#FFFFFF" android:textSize="22sp" android:textStyle="bold" android:visibility="gone" />
-                  <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-                      android:orientation="vertical" android:paddingStart="4dp">
-                      <TextView android:id="@+id/label" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:gravity="end" android:singleLine="true" android:textColor="#CCCCD0" android:textSize="11sp" />
-                      <TextView android:id="@+id/caption" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:gravity="end" android:singleLine="true" android:textColor="#9A9AA0" android:textSize="11sp" />
-                  </LinearLayout>
-              </LinearLayout>
-              <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
-                  android:orientation="vertical">
-                  <LinearLayout android:id="@+id/row1" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
-                      android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp">
-                      <TextView android:id="@+id/t1" android:layout_width="38dp" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="12sp" />
-                      <TextView android:id="@+id/s1" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
-                  </LinearLayout>
-                  <LinearLayout android:id="@+id/row2" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
-                      android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp">
-                      <TextView android:id="@+id/t2" android:layout_width="38dp" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="12sp" />
-                      <TextView android:id="@+id/s2" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
-                  </LinearLayout>
-                  <LinearLayout android:id="@+id/row3" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
-                      android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp">
-                      <TextView android:id="@+id/t3" android:layout_width="38dp" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="12sp" />
-                      <TextView android:id="@+id/s3" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
-                  </LinearLayout>
-                  <LinearLayout android:id="@+id/row4" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
-                      android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp">
-                      <TextView android:id="@+id/t4" android:layout_width="38dp" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="12sp" />
-                      <TextView android:id="@+id/s4" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
-                  </LinearLayout>
-                  <LinearLayout android:id="@+id/row5" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
-                      android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp">
-                      <TextView android:id="@+id/t5" android:layout_width="38dp" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="12sp" />
-                      <TextView android:id="@+id/s5" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
-                  </LinearLayout>
-                  <LinearLayout android:id="@+id/row6" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
-                      android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp">
-                      <TextView android:id="@+id/t6" android:layout_width="38dp" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="12sp" />
-                      <TextView android:id="@+id/s6" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
-                  </LinearLayout>
-                  <LinearLayout android:id="@+id/row7" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
-                      android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="3dp">
-                      <TextView android:id="@+id/t7" android:layout_width="38dp" android:layout_height="wrap_content"
-                          android:textColor="#9A9AA0" android:textSize="12sp" />
-                      <TextView android:id="@+id/s7" android:layout_width="match_parent" android:layout_height="wrap_content"
-                          android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
-                  </LinearLayout>
-              </LinearLayout>
-              </LinearLayout>
-          </FrameLayout>
-          FILE_END
-
-          bg1=("#2A2A30" "#0B0B0B" "#7A0F1E" "#1E3A5F" "#4B2A7A" "#F2674A" "#C2185B" "#5A3A12" "#3A4350" "#FFFFFF" "#F7EDDD" "#E8F1FA")
-          bg2=("#111114" "#000000" "#3A0610" "#0B1B33" "#1E1033" "#A82A5A" "#6A0F3A" "#2A1A06" "#1B2028" "#EDEDF2" "#E9D8BC" "#C9DDF0")
-          stroke=("#22FFFFFF" "#22FFFFFF" "#22FFFFFF" "#22FFFFFF" "#22FFFFFF" "#22FFFFFF" "#22FFFFFF" "#22FFFFFF" "#22FFFFFF" "#22000000" "#22000000" "#22000000")
-          rowsolid=("#40FFFFFF" "#40FF6B6B" "#40FFFFFF" "#407CC4FF" "#40D1B3FF" "#40FFFFFF" "#40FFFFFF" "#40FFB74D" "#40E3E8EE" "#408B0000" "#408E2A1C" "#401565C0")
-          for i in 0 1 2 3 4 5 6 7 8 9 10 11; do
-            printf '<?xml version="1.0" encoding="utf-8"?>\n<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n    <gradient android:startColor="%s" android:endColor="%s" android:angle="315" />\n    <corners android:radius="28dp" />\n    <stroke android:width="1dp" android:color="%s" />\n</shape>\n' "${bg1[$i]}" "${bg2[$i]}" "${stroke[$i]}" > "app/src/main/res/drawable/widget_bg_$i.xml"
-            printf '<?xml version="1.0" encoding="utf-8"?>\n<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n    <solid android:color="%s" />\n    <corners android:radius="8dp" />\n</shape>\n' "${rowsolid[$i]}" > "app/src/main/res/drawable/row_on_$i.xml"
-          done
-
-          cat > 'app/src/main/res/drawable/widget_bg.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:startColor="#FF2A2A30" android:endColor="#FF111114" android:angle="315" />
-              <corners android:radius="28dp" />
-              <stroke android:width="1dp" android:color="#22FFFFFF" />
-          </shape>
-          FILE_END
-          cat > 'app/src/main/res/drawable/row_on.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#44FFFFFF" />
-              <corners android:radius="8dp" />
-          </shape>
-          FILE_END
           cat > 'app/src/main/res/drawable/ic_launcher_bg.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <solid android:color="#FF000000" />
           </shape>
           FILE_END
+
           cat > 'app/src/main/res/drawable/ic_launcher_fg.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
@@ -1039,6 +742,377 @@ jobs:
               <path android:fillColor="#EF9A9A" android:pathData="M44,62 L62,62 L62,65 L44,65 Z"/>
           </vector>
           FILE_END
+
+          cat > 'app/src/main/res/drawable/ic_pause.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFF" android:pathData="M5,3h5v18H5z M14,3h5v18h-5z"/>
+          </vector>
+          FILE_END
+
+          cat > 'app/src/main/res/drawable/ic_ring.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+              <path android:strokeColor="#FFFFFF" android:strokeWidth="3.5" android:fillColor="#00000000"
+                  android:pathData="M24,24m-20,0a20,20 0 1 1 40,0a20,20 0 1 1 -40,0"/>
+          </vector>
+          FILE_END
+
+          cat > 'app/src/main/res/drawable/widget_bg.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#FF0B0B0D" android:endColor="#FF000000" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22FFFFFF" />
+          </shape>
+          FILE_END
+
+          cat > 'app/src/main/res/drawable/widget_bg_0.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#0B0B0D" android:endColor="#000000" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22FFFFFF" />
+          </shape>
+          FILE_END
+
+          cat > 'app/src/main/res/drawable/widget_bg_1.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#2A2A30" android:endColor="#111114" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22FFFFFF" />
+          </shape>
+          FILE_END
+
+          cat > 'app/src/main/res/drawable/widget_bg_10.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#F7EDDD" android:endColor="#E9D8BC" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22000000" />
+          </shape>
+          FILE_END
+
+          cat > 'app/src/main/res/drawable/widget_bg_11.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#E8F1FA" android:endColor="#C9DDF0" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22000000" />
+          </shape>
+          FILE_END
+
+          cat > 'app/src/main/res/drawable/widget_bg_2.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#7A0F1E" android:endColor="#3A0610" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22FFFFFF" />
+          </shape>
+          FILE_END
+
+          cat > 'app/src/main/res/drawable/widget_bg_3.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#1E3A5F" android:endColor="#0B1B33" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22FFFFFF" />
+          </shape>
+          FILE_END
+
+          cat > 'app/src/main/res/drawable/widget_bg_4.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#4B2A7A" android:endColor="#1E1033" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22FFFFFF" />
+          </shape>
+          FILE_END
+
+          cat > 'app/src/main/res/drawable/widget_bg_5.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#F2674A" android:endColor="#A82A5A" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22FFFFFF" />
+          </shape>
+          FILE_END
+
+          cat > 'app/src/main/res/drawable/widget_bg_6.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#C2185B" android:endColor="#6A0F3A" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22FFFFFF" />
+          </shape>
+          FILE_END
+
+          cat > 'app/src/main/res/drawable/widget_bg_7.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#5A3A12" android:endColor="#2A1A06" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22FFFFFF" />
+          </shape>
+          FILE_END
+
+          cat > 'app/src/main/res/drawable/widget_bg_8.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#3A4350" android:endColor="#1B2028" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22FFFFFF" />
+          </shape>
+          FILE_END
+
+          cat > 'app/src/main/res/drawable/widget_bg_9.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#FFFFFF" android:endColor="#EDEDF2" android:angle="315" />
+              <corners android:radius="28dp" />
+              <stroke android:width="1dp" android:color="#22000000" />
+          </shape>
+          FILE_END
+
+          cat > 'app/src/main/res/layout/widget_large.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent" android:layout_height="match_parent"
+              android:id="@+id/root" android:background="@drawable/widget_bg">
+              <ImageView android:id="@+id/bg_image" android:layout_width="match_parent" android:layout_height="match_parent"
+                  android:scaleType="centerCrop" android:visibility="gone" />
+              <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+                  android:orientation="horizontal" android:padding="16dp" android:gravity="top">
+                  <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:orientation="vertical" android:paddingEnd="8dp">
+                  <TextView android:id="@+id/label" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#8F7CF0" android:textSize="12sp" android:includeFontPadding="false" android:textStyle="bold" android:letterSpacing="0.04" android:singleLine="true" />
+                  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:orientation="horizontal" android:gravity="center_vertical" android:layout_marginTop="3dp">
+                      <ImageView android:id="@+id/pauseic" android:layout_width="24dp" android:layout_height="24dp"
+                          android:src="@drawable/ic_pause" android:layout_marginEnd="6dp" android:visibility="gone" />
+                      <TextView android:id="@+id/timer" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                          android:textColor="#FFFFFF" android:textStyle="bold" android:maxLines="1" android:includeFontPadding="false"
+                          android:autoSizeTextType="uniform" android:autoSizeMinTextSize="12sp" android:autoSizeMaxTextSize="34sp" />
+                  </LinearLayout>
+                  <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" />
+                  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:orientation="horizontal" android:gravity="center_vertical">
+                      <FrameLayout android:layout_width="48dp" android:layout_height="48dp">
+                          <ImageView android:id="@+id/ring" android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/ic_ring" />
+                          <TextView android:id="@+id/ringtxt" android:layout_width="match_parent" android:layout_height="match_parent"
+                              android:gravity="center" android:textColor="#8F7CF0" android:textSize="20sp" android:textStyle="bold" />
+                      </FrameLayout>
+                      <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                          android:orientation="vertical" android:layout_marginStart="8dp">
+                          <TextView android:id="@+id/nextlbl" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#9A9AA0" android:textSize="12sp" android:includeFontPadding="false" android:singleLine="true" android:ellipsize="end" />
+                          <TextView android:id="@+id/nextsubj" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:textSize="15sp" android:includeFontPadding="false" android:textStyle="bold" android:singleLine="true" android:ellipsize="end" />
+                      </LinearLayout>
+                  </LinearLayout>
+                  </LinearLayout>
+                  <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:orientation="vertical" >
+                  <TextView android:id="@+id/pday" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#9A9AA0" android:textSize="12sp" android:includeFontPadding="false" android:textStyle="bold" android:layout_marginBottom="2dp" />
+                  <LinearLayout android:id="@+id/row1" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                      <TextView android:id="@+id/t1" android:layout_width="24dp" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#9A9AA0" android:textSize="13.5sp" />
+                      <TextView android:id="@+id/s1" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row2" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                      <TextView android:id="@+id/t2" android:layout_width="24dp" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#9A9AA0" android:textSize="13.5sp" />
+                      <TextView android:id="@+id/s2" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row3" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                      <TextView android:id="@+id/t3" android:layout_width="24dp" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#9A9AA0" android:textSize="13.5sp" />
+                      <TextView android:id="@+id/s3" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row4" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                      <TextView android:id="@+id/t4" android:layout_width="24dp" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#9A9AA0" android:textSize="13.5sp" />
+                      <TextView android:id="@+id/s4" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row5" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                      <TextView android:id="@+id/t5" android:layout_width="24dp" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#9A9AA0" android:textSize="13.5sp" />
+                      <TextView android:id="@+id/s5" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row6" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                      <TextView android:id="@+id/t6" android:layout_width="24dp" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#9A9AA0" android:textSize="13.5sp" />
+                      <TextView android:id="@+id/s6" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row7" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                      <TextView android:id="@+id/t7" android:layout_width="24dp" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#9A9AA0" android:textSize="13.5sp" />
+                      <TextView android:id="@+id/s7" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#FFFFFF" android:textSize="14sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+
+                  </LinearLayout>
+              </LinearLayout>
+          </FrameLayout>
+          FILE_END
+
+          cat > 'app/src/main/res/layout/widget_medium.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent" android:layout_height="match_parent"
+              android:id="@+id/root" android:background="@drawable/widget_bg">
+              <ImageView android:id="@+id/bg_image" android:layout_width="match_parent" android:layout_height="match_parent"
+                  android:scaleType="centerCrop" android:visibility="gone" />
+              <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+                  android:orientation="horizontal" android:padding="14dp" android:gravity="top">
+                  <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:orientation="vertical" android:paddingEnd="8dp">
+                  <TextView android:id="@+id/label" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#8F7CF0" android:textSize="10.5sp" android:includeFontPadding="false" android:textStyle="bold" android:letterSpacing="0.04" android:singleLine="true" />
+                  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:orientation="horizontal" android:gravity="center_vertical" android:layout_marginTop="3dp">
+                      <ImageView android:id="@+id/pauseic" android:layout_width="20dp" android:layout_height="20dp"
+                          android:src="@drawable/ic_pause" android:layout_marginEnd="6dp" android:visibility="gone" />
+                      <TextView android:id="@+id/timer" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                          android:textColor="#FFFFFF" android:textStyle="bold" android:maxLines="1" android:includeFontPadding="false"
+                          android:autoSizeTextType="uniform" android:autoSizeMinTextSize="12sp" android:autoSizeMaxTextSize="28sp" />
+                  </LinearLayout>
+                  <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" />
+                  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:orientation="horizontal" android:gravity="center_vertical">
+                      <FrameLayout android:layout_width="40dp" android:layout_height="40dp">
+                          <ImageView android:id="@+id/ring" android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/ic_ring" />
+                          <TextView android:id="@+id/ringtxt" android:layout_width="match_parent" android:layout_height="match_parent"
+                              android:gravity="center" android:textColor="#8F7CF0" android:textSize="17sp" android:textStyle="bold" />
+                      </FrameLayout>
+                      <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                          android:orientation="vertical" android:layout_marginStart="8dp">
+                          <TextView android:id="@+id/nextlbl" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#9A9AA0" android:textSize="10.5sp" android:includeFontPadding="false" android:singleLine="true" android:ellipsize="end" />
+                          <TextView android:id="@+id/nextsubj" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:textSize="13sp" android:includeFontPadding="false" android:textStyle="bold" android:singleLine="true" android:ellipsize="end" />
+                      </LinearLayout>
+                  </LinearLayout>
+                  </LinearLayout>
+                  <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:orientation="vertical" >
+                  <TextView android:id="@+id/pday" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#9A9AA0" android:textSize="10sp" android:includeFontPadding="false" android:textStyle="bold" android:layout_marginBottom="2dp" />
+                  <LinearLayout android:id="@+id/row1" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                      <TextView android:id="@+id/t1" android:layout_width="20dp" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#9A9AA0" android:textSize="11sp" />
+                      <TextView android:id="@+id/s1" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#FFFFFF" android:textSize="11.5sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row2" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                      <TextView android:id="@+id/t2" android:layout_width="20dp" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#9A9AA0" android:textSize="11sp" />
+                      <TextView android:id="@+id/s2" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#FFFFFF" android:textSize="11.5sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row3" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                      <TextView android:id="@+id/t3" android:layout_width="20dp" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#9A9AA0" android:textSize="11sp" />
+                      <TextView android:id="@+id/s3" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#FFFFFF" android:textSize="11.5sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row4" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                      <TextView android:id="@+id/t4" android:layout_width="20dp" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#9A9AA0" android:textSize="11sp" />
+                      <TextView android:id="@+id/s4" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#FFFFFF" android:textSize="11.5sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row5" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                      <TextView android:id="@+id/t5" android:layout_width="20dp" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#9A9AA0" android:textSize="11sp" />
+                      <TextView android:id="@+id/s5" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#FFFFFF" android:textSize="11.5sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row6" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                      <TextView android:id="@+id/t6" android:layout_width="20dp" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#9A9AA0" android:textSize="11sp" />
+                      <TextView android:id="@+id/s6" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#FFFFFF" android:textSize="11.5sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+                  <LinearLayout android:id="@+id/row7" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                      <TextView android:id="@+id/t7" android:layout_width="20dp" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#9A9AA0" android:textSize="11sp" />
+                      <TextView android:id="@+id/s7" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:includeFontPadding="false" android:textColor="#FFFFFF" android:textSize="11.5sp" android:singleLine="true" android:ellipsize="end" />
+                  </LinearLayout>
+
+                  </LinearLayout>
+              </LinearLayout>
+          </FrameLayout>
+          FILE_END
+
+          cat > 'app/src/main/res/layout/widget_small.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent" android:layout_height="match_parent"
+              android:id="@+id/root" android:background="@drawable/widget_bg">
+              <ImageView android:id="@+id/bg_image" android:layout_width="match_parent" android:layout_height="match_parent"
+                  android:scaleType="centerCrop" android:visibility="gone" />
+              <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+                  android:orientation="horizontal" android:padding="12dp" android:gravity="center_vertical">
+                  <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:orientation="vertical" android:gravity="center_vertical" android:paddingEnd="6dp">
+                  <TextView android:id="@+id/label" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#8F7CF0" android:textSize="10sp" android:includeFontPadding="false" android:textStyle="bold" android:letterSpacing="0.04" android:singleLine="true" />
+                  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:orientation="horizontal" android:gravity="center_vertical" android:layout_marginTop="3dp">
+                      <ImageView android:id="@+id/pauseic" android:layout_width="16dp" android:layout_height="16dp"
+                          android:src="@drawable/ic_pause" android:layout_marginEnd="6dp" android:visibility="gone" />
+                      <TextView android:id="@+id/timer" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                          android:textColor="#FFFFFF" android:textStyle="bold" android:maxLines="1" android:includeFontPadding="false"
+                          android:autoSizeTextType="uniform" android:autoSizeMinTextSize="12sp" android:autoSizeMaxTextSize="22sp" />
+                  </LinearLayout>
+                  </LinearLayout>
+                  <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                      android:orientation="horizontal" android:gravity="center_vertical">
+                      <FrameLayout android:layout_width="36dp" android:layout_height="36dp">
+                          <ImageView android:id="@+id/ring" android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/ic_ring" />
+                          <TextView android:id="@+id/ringtxt" android:layout_width="match_parent" android:layout_height="match_parent"
+                              android:gravity="center" android:textColor="#8F7CF0" android:textSize="14sp" android:textStyle="bold" />
+                      </FrameLayout>
+                      <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                          android:orientation="vertical" android:layout_marginStart="8dp">
+                          <TextView android:id="@+id/nextlbl" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#9A9AA0" android:textSize="10sp" android:includeFontPadding="false" android:singleLine="true" android:ellipsize="end" />
+                          <TextView android:id="@+id/nextsubj" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:textSize="13sp" android:includeFontPadding="false" android:textStyle="bold" android:singleLine="true" android:ellipsize="end" />
+                      </LinearLayout>
+                  </LinearLayout>
+              </LinearLayout>
+          </FrameLayout>
+          FILE_END
+
+          cat > 'app/src/main/res/layout/widget_square.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent" android:layout_height="match_parent"
+              android:id="@+id/root" android:background="@drawable/widget_bg">
+              <ImageView android:id="@+id/bg_image" android:layout_width="match_parent" android:layout_height="match_parent"
+                  android:scaleType="centerCrop" android:visibility="gone" />
+              <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+                  android:orientation="vertical" android:padding="12dp" android:gravity="top">
+                  <TextView android:id="@+id/label" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#8F7CF0" android:textSize="10.5sp" android:includeFontPadding="false" android:textStyle="bold" android:letterSpacing="0.04" android:singleLine="true" />
+                  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:orientation="horizontal" android:gravity="center_vertical" android:layout_marginTop="3dp">
+                      <ImageView android:id="@+id/pauseic" android:layout_width="18dp" android:layout_height="18dp"
+                          android:src="@drawable/ic_pause" android:layout_marginEnd="6dp" android:visibility="gone" />
+                      <TextView android:id="@+id/timer" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                          android:textColor="#FFFFFF" android:textStyle="bold" android:maxLines="1" android:includeFontPadding="false"
+                          android:autoSizeTextType="uniform" android:autoSizeMinTextSize="12sp" android:autoSizeMaxTextSize="28sp" />
+                  </LinearLayout>
+                  <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" />
+                  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:orientation="horizontal" android:gravity="center_vertical">
+                      <FrameLayout android:layout_width="36dp" android:layout_height="36dp">
+                          <ImageView android:id="@+id/ring" android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/ic_ring" />
+                          <TextView android:id="@+id/ringtxt" android:layout_width="match_parent" android:layout_height="match_parent"
+                              android:gravity="center" android:textColor="#8F7CF0" android:textSize="14sp" android:textStyle="bold" />
+                      </FrameLayout>
+                      <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                          android:orientation="vertical" android:layout_marginStart="8dp">
+                          <TextView android:id="@+id/nextlbl" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#9A9AA0" android:textSize="10sp" android:includeFontPadding="false" android:singleLine="true" android:ellipsize="end" />
+                          <TextView android:id="@+id/nextsubj" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:textSize="13sp" android:includeFontPadding="false" android:textStyle="bold" android:singleLine="true" android:ellipsize="end" />
+                      </LinearLayout>
+                  </LinearLayout>
+              </LinearLayout>
+          </FrameLayout>
+          FILE_END
+
+          cat > 'app/src/main/res/layout/widget_tiny.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent" android:layout_height="match_parent"
+              android:id="@+id/root" android:background="@drawable/widget_bg">
+              <ImageView android:id="@+id/bg_image" android:layout_width="match_parent" android:layout_height="match_parent"
+                  android:scaleType="centerCrop" android:visibility="gone" />
+              <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+                  android:orientation="vertical" android:padding="12dp" android:gravity="center_vertical">
+                  <TextView android:id="@+id/label" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#8F7CF0" android:textSize="10sp" android:includeFontPadding="false" android:textStyle="bold" android:letterSpacing="0.04" android:singleLine="true" />
+                  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:orientation="horizontal" android:gravity="center_vertical" android:layout_marginTop="3dp">
+                      <ImageView android:id="@+id/pauseic" android:layout_width="16dp" android:layout_height="16dp"
+                          android:src="@drawable/ic_pause" android:layout_marginEnd="6dp" android:visibility="gone" />
+                      <TextView android:id="@+id/timer" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                          android:textColor="#FFFFFF" android:textStyle="bold" android:maxLines="1" android:includeFontPadding="false"
+                          android:autoSizeTextType="uniform" android:autoSizeMinTextSize="12sp" android:autoSizeMaxTextSize="24sp" />
+                  </LinearLayout>
+                  <TextView android:id="@+id/nextlbl" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#9A9AA0" android:textSize="10sp" android:includeFontPadding="false" android:singleLine="true" android:ellipsize="end" android:layout_marginTop="2dp" />
+              </LinearLayout>
+          </FrameLayout>
+          FILE_END
+
           cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
           <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
@@ -1046,6 +1120,7 @@ jobs:
               <foreground android:drawable="@drawable/ic_launcher_fg" />
           </adaptive-icon>
           FILE_END
+
           cat > 'app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
           <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
@@ -1053,49 +1128,18 @@ jobs:
               <foreground android:drawable="@drawable/ic_launcher_fg" />
           </adaptive-icon>
           FILE_END
+
           cat > 'app/src/main/res/values/strings.xml' <<'FILE_END'
           <resources>
               <string name="app_name">Расписание</string>
               <string name="w_tiny">Расписание: таймер</string>
               <string name="w_small">Расписание: урок</string>
-              <string name="w_medium">Расписание: 3 урока</string>
+              <string name="w_medium">Расписание: 4×2</string>
               <string name="w_large">Расписание: весь день</string>
               <string name="w_square">Расписание: 2×2</string>
           </resources>
           FILE_END
-          cat > 'app/src/main/res/xml/widget_info_tiny.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-              android:minWidth="100dp" android:minHeight="40dp"
-              android:targetCellWidth="2" android:targetCellHeight="1"
-              android:minResizeWidth="100dp" android:minResizeHeight="40dp"
-              android:resizeMode="horizontal|vertical"
-              android:updatePeriodMillis="1800000"
-              android:initialLayout="@layout/widget_tiny"
-              android:widgetCategory="home_screen" />
-          FILE_END
-          cat > 'app/src/main/res/xml/widget_info_small.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-              android:minWidth="180dp" android:minHeight="40dp"
-              android:targetCellWidth="3" android:targetCellHeight="1"
-              android:minResizeWidth="180dp" android:minResizeHeight="40dp"
-              android:resizeMode="horizontal|vertical"
-              android:updatePeriodMillis="1800000"
-              android:initialLayout="@layout/widget_small"
-              android:widgetCategory="home_screen" />
-          FILE_END
-          cat > 'app/src/main/res/xml/widget_info_medium.xml' <<'FILE_END'
-          <?xml version="1.0" encoding="utf-8"?>
-          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-              android:minWidth="180dp" android:minHeight="70dp"
-              android:targetCellWidth="4" android:targetCellHeight="2"
-              android:minResizeWidth="180dp" android:minResizeHeight="70dp"
-              android:resizeMode="horizontal|vertical"
-              android:updatePeriodMillis="1800000"
-              android:initialLayout="@layout/widget_medium"
-              android:widgetCategory="home_screen" />
-          FILE_END
+
           cat > 'app/src/main/res/xml/widget_info_large.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
           <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
@@ -1107,6 +1151,31 @@ jobs:
               android:initialLayout="@layout/widget_large"
               android:widgetCategory="home_screen" />
           FILE_END
+
+          cat > 'app/src/main/res/xml/widget_info_medium.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:minWidth="250dp" android:minHeight="110dp"
+              android:targetCellWidth="4" android:targetCellHeight="2"
+              android:minResizeWidth="250dp" android:minResizeHeight="110dp"
+              android:resizeMode="horizontal|vertical"
+              android:updatePeriodMillis="1800000"
+              android:initialLayout="@layout/widget_medium"
+              android:widgetCategory="home_screen" />
+          FILE_END
+
+          cat > 'app/src/main/res/xml/widget_info_small.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:minWidth="180dp" android:minHeight="40dp"
+              android:targetCellWidth="3" android:targetCellHeight="1"
+              android:minResizeWidth="180dp" android:minResizeHeight="40dp"
+              android:resizeMode="horizontal|vertical"
+              android:updatePeriodMillis="1800000"
+              android:initialLayout="@layout/widget_small"
+              android:widgetCategory="home_screen" />
+          FILE_END
+
           cat > 'app/src/main/res/xml/widget_info_square.xml' <<'FILE_END'
           <?xml version="1.0" encoding="utf-8"?>
           <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
@@ -1119,6 +1188,18 @@ jobs:
               android:widgetCategory="home_screen" />
           FILE_END
 
+          cat > 'app/src/main/res/xml/widget_info_tiny.xml' <<'FILE_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:minWidth="100dp" android:minHeight="40dp"
+              android:targetCellWidth="2" android:targetCellHeight="1"
+              android:minResizeWidth="100dp" android:minResizeHeight="40dp"
+              android:resizeMode="horizontal|vertical"
+              android:updatePeriodMillis="1800000"
+              android:initialLayout="@layout/widget_tiny"
+              android:widgetCategory="home_screen" />
+          FILE_END
+
           cat > 'app/src/main/assets/index.html' <<'FILE_END'
           <!DOCTYPE html>
           <html lang="ru">
@@ -1127,10 +1208,10 @@ jobs:
           <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
           <title>Расписание</title>
           <style>
-          :root{--bg:#FBF1F1;--card:#FFFFFF;--text:#7F0000;--muted:#A65A5A;--accent:#8B0000;--on:#FFFFFF;--line:#EBD5D5;--shadow:0 3px 12px rgba(90,0,0,.09)}
+          :root{--bg:#000000;--card:#0E0E10;--text:#FFFFFF;--muted:#8E8E98;--accent:#8F7CF0;--on:#FFFFFF;--line:#222228;--shadow:0 3px 12px rgba(0,0,0,.4)}
           *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
           html{font-size:16px;-webkit-text-size-adjust:100%}
-          html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,'Roboto',sans-serif;background-size:cover;background-position:center;}
+          html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,'Roboto',sans-serif;background-size:cover;background-position:center}
           body{display:flex;flex-direction:column}
           button{font-family:inherit}
           input,label{font-family:inherit}
@@ -1143,8 +1224,28 @@ jobs:
           .icon-btn:active{transform:scale(.92)}
           .icon-btn svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 
+          /* ---- блок как на виджете ---- */
+          .hero-box{display:flex;gap:12px;padding:16px 18px;background:var(--card);border:1px solid var(--line);border-radius:28px;box-shadow:var(--shadow);color:var(--text)}
+          #hero{margin:6px 16px 4px}
+          .h-l{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:space-between;gap:12px}
+          .h-lbl{font-size:.7rem;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--accent)}
+          .h-big{display:flex;align-items:center;gap:8px;margin-top:4px;font-size:1.6rem;font-weight:800;line-height:1.1;color:var(--text);white-space:nowrap}
+          .h-pause{display:flex;gap:3px}
+          .h-pause i{display:block;width:5px;height:20px;border-radius:2px;background:var(--accent)}
+          .h-next{display:flex;align-items:center;gap:10px}
+          .h-ring{width:44px;height:44px;flex:none;border-radius:50%;border:3px solid var(--accent);color:var(--accent);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:1.1rem}
+          .h-nt{min-width:0}
+          .h-nl{font-size:.7rem;color:var(--muted)}
+          .h-ns{font-size:.95rem;font-weight:800;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+          .h-r{flex:1;min-width:0}
+          .h-day{font-size:.65rem;font-weight:700;color:var(--muted)}
+          .h-li{display:flex;gap:4px;font-size:.78rem;line-height:1.55;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+          .h-li b{flex:none;width:1.5em;font-weight:500;color:var(--muted)}
+          .h-li.on{color:var(--accent);font-weight:700}
+          .h-li.past{opacity:.45}
+
           #chips{display:flex;gap:8px;padding:8px 16px 10px}
-          .chip{flex:1;position:relative;border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:14px;padding:10px 0 14px;font-size:.875rem;font-weight:700}
+          .chip{flex:1;position:relative;border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:16px;padding:10px 0 14px;font-size:.875rem;font-weight:700}
           .chip.on{background:var(--accent);border-color:var(--accent);color:var(--on)}
           .chip.today::after{content:'';position:absolute;bottom:6px;left:50%;width:4px;height:4px;margin-left:-2px;border-radius:50%;background:currentColor}
 
@@ -1157,13 +1258,14 @@ jobs:
 
           @keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
           @keyframes slidein{from{opacity:0;transform:translateX(14px)}to{opacity:1;transform:none}}
-          .card{display:flex;align-items:center;gap:14px;background:var(--card);border:1px solid var(--line);border-radius:20px;padding:12px 14px;margin:10px 0;box-shadow:var(--shadow);animation:rise .5s ease backwards;animation-delay:calc(var(--i) * 45ms)}
+          .card{display:flex;align-items:center;gap:14px;background:var(--card);border:1px solid var(--line);border-radius:24px;padding:12px 16px;margin:10px 0;box-shadow:var(--shadow);animation:rise .5s ease backwards;animation-delay:calc(var(--i) * 45ms)}
           .card.now{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
           .card.past{opacity:.5}
-          .num{width:36px;height:36px;border-radius:12px;background:var(--accent);color:var(--on);display:flex;align-items:center;justify-content:center;font-weight:800;flex:none}
+          .num{width:38px;height:38px;border-radius:50%;border:2.5px solid var(--accent);color:var(--accent);display:flex;align-items:center;justify-content:center;font-weight:800;flex:none}
+          .card.now .num{background:var(--accent);color:var(--on)}
           .mid{flex:1;min-width:0}
           .subj{font-size:1.06rem;font-weight:700;color:var(--text)}
-          .rem{display:none;font-size:.75rem;font-weight:600;color:var(--muted);margin-top:2px}
+          .rem{display:none;font-size:.75rem;font-weight:600;color:var(--accent);margin-top:2px}
           .card.now .rem{display:block}
           .time{text-align:right;font-size:.8rem;color:var(--muted);line-height:1.4;font-variant-numeric:tabular-nums;flex:none}
 
@@ -1178,7 +1280,7 @@ jobs:
           .panes{flex:1;min-height:0;overflow-y:auto;padding:4px 16px 28px}
           .spane{display:none}
           .spane.show{display:block;animation:slidein .35s ease}
-          .group{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:14px 14px 16px;margin:10px 0;box-shadow:var(--shadow)}
+          .group{background:var(--card);border:1px solid var(--line);border-radius:24px;padding:14px 14px 16px;margin:10px 0;box-shadow:var(--shadow)}
           .group h2{font-size:.75rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 10px 4px}
           .group .seg{background:var(--bg)}
           .hint{font-size:.8rem;color:var(--muted);margin:10px 4px 0;line-height:1.35}
@@ -1190,16 +1292,7 @@ jobs:
           .row-btn{width:100%;padding:13px;border-radius:16px;border:1px solid var(--line);background:transparent;color:var(--text);font-size:.94rem;font-weight:700}
           .row-btn:active{transform:scale(.98)}
 
-          .wprev{border-radius:26px;padding:12px 14px;border:1px solid rgba(255,255,255,.14);margin:2px 0}
-          .wp-head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px;font-size:.8rem}
-          .wp-head b{font-size:.9rem}
-          .wp-body{display:flex;gap:10px;align-items:center}
-          .wp-rows{flex:1.25;min-width:0}
-          .wp-row{display:flex;gap:8px;padding:3px 6px;border-radius:8px;font-size:.8rem;white-space:nowrap;overflow:hidden}
-          .wp-row .t{width:2.8em;flex:none}
-          .wp-right{flex:1;padding-left:4px}
-          .wp-right .l,.wp-right .c{font-size:.72rem}
-          .wp-right .tm{font-size:1.7rem;font-weight:800;line-height:1.1}
+          .wprev{margin:2px 0;border-color:rgba(255,255,255,.14)}
 
           .wheel-box{display:flex;flex-direction:column;align-items:center;gap:10px;margin-top:8px}
           .wheel-c{border-radius:50%;touch-action:none;cursor:crosshair;width:180px;height:180px;border:2px solid var(--line)}
@@ -1216,14 +1309,13 @@ jobs:
           .bell-row input[type=time]{flex:1;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-family:inherit;font-size:.9rem}
           .row-del{width:40px;height:40px;flex:none;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-size:1rem}
 
-          /* Стили для шторки и редактора */
           .overlay{position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.5);z-index:8;display:none;opacity:0;transition:opacity .3s}
           .overlay.show{display:block;opacity:1}
-          .bottom-sheet{position:fixed;left:0;right:0;bottom:-100%;background:var(--bg);z-index:9;border-radius:24px 24px 0 0;padding:20px;transition:bottom .3s;display:flex;flex-direction:column;gap:12px}
+          .bottom-sheet{position:fixed;left:0;right:0;bottom:-100%;background:var(--bg);z-index:9;border-radius:28px 28px 0 0;padding:20px;transition:bottom .3s;display:flex;flex-direction:column;gap:12px}
           .bottom-sheet.show{bottom:0}
           .bs-title{font-size:1.1rem;font-weight:800;margin-bottom:10px;text-align:center}
-          .bs-btn{padding:15px;background:var(--card);border:1px solid var(--line);border-radius:16px;color:var(--text);font-size:1rem;font-weight:700}
-          
+          .bs-btn{padding:15px;background:var(--card);border:1px solid var(--line);border-radius:18px;color:var(--text);font-size:1rem;font-weight:700}
+
           .editor-wrap{position:fixed;left:0;top:0;right:0;bottom:0;background:#000;z-index:20;display:none;flex-direction:column}
           .editor-wrap.show{display:flex}
           .editor-canvas{flex:1;position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center}
@@ -1244,6 +1336,7 @@ jobs:
               <div class="title">Расписание</div>
             </div>
           </header>
+          <section id="hero" class="hero-box"></section>
           <nav id="chips"></nav>
           <main id="pager"></main>
 
@@ -1278,12 +1371,12 @@ jobs:
                       <input type="range" class="wheel-v" id="vApp" min="0" max="100" value="100">
                       <div class="wheel-row">
                         <div class="wheel-prev" id="prevApp"></div>
-                        <input type="text" class="wheel-hex" id="hexApp" maxlength="7" value="#8B0000">
+                        <input type="text" class="wheel-hex" id="hexApp" maxlength="7" value="#8F7CF0">
                       </div>
                     </div>
                     <div class="color-row">
-                      <label>Фон <input type="color" id="appBg" value="#FBF1F1"></label>
-                      <label>Текст <input type="color" id="appText" value="#7F0000"></label>
+                      <label>Фон <input type="color" id="appBg" value="#000000"></label>
+                      <label>Текст <input type="color" id="appText" value="#FFFFFF"></label>
                     </div>
                   </div>
                 </div>
@@ -1315,17 +1408,7 @@ jobs:
                 </div>
                 <div class="group">
                   <h2>Предпросмотр</h2>
-                  <div class="wprev" id="wprev">
-                    <div class="wp-head"><b class="wp-t">Расписание</b><span class="wp-m" id="wpdate"></span></div>
-                    <div class="wp-body">
-                      <div class="wp-rows" id="wprows"></div>
-                      <div class="wp-right">
-                        <div class="l wp-m">Урок 2</div>
-                        <div class="tm wp-a">0:23</div>
-                        <div class="c wp-m">до звонка</div>
-                      </div>
-                    </div>
-                  </div>
+                  <div class="hero-box wprev" id="wprev"></div>
                 </div>
                 <div class="group">
                   <h2>Тема виджета</h2>
@@ -1336,11 +1419,11 @@ jobs:
                       <input type="range" class="wheel-v" id="vW" min="0" max="100" value="100">
                       <div class="wheel-row">
                         <div class="wheel-prev" id="prevW"></div>
-                        <input type="text" class="wheel-hex" id="hexW" maxlength="7" value="#FFFFFF">
+                        <input type="text" class="wheel-hex" id="hexW" maxlength="7" value="#8F7CF0">
                       </div>
                     </div>
                     <div class="color-row">
-                      <label>Фон <input type="color" id="wBg" value="#2A2A30"></label>
+                      <label>Фон <input type="color" id="wBg" value="#0B0B0D"></label>
                       <label>Текст <input type="color" id="wText" value="#FFFFFF"></label>
                     </div>
                   </div>
@@ -1372,14 +1455,13 @@ jobs:
             </div>
           </div>
 
-          <!-- Модальные окна -->
           <div class="overlay" id="overlay" onclick="closeAllModals()"></div>
-          
+
           <div class="bottom-sheet" id="pinSheet">
             <div class="bs-title">Выберите размер виджета</div>
             <button class="bs-btn" onclick="pinWidget(0)">Таймер (2x1)</button>
             <button class="bs-btn" onclick="pinWidget(1)">Один урок (3x1)</button>
-            <button class="bs-btn" onclick="pinWidget(2)">Три урока (4x2)</button>
+            <button class="bs-btn" onclick="pinWidget(2)">Расписание (4x2)</button>
             <button class="bs-btn" onclick="pinWidget(3)">Весь день (4x3)</button>
             <button class="bs-btn" onclick="pinWidget(4)">Квадрат (2x2)</button>
           </div>
@@ -1401,13 +1483,14 @@ jobs:
 
           <script>
           var DATA = __DATA__;
-          
+
           if (DATA.appBgImg) {
             document.body.style.backgroundImage = "url(" + DATA.appBgImg + ")";
           }
 
           function P(bg,card,text,muted,acc,line){return {bg:bg,card:card,text:text,muted:muted,accent:acc,on:'#FFFFFF',line:line};}
           var THEMES = {
+            night:   {name:'Ночь',    l:P('#F1EFFA','#FFFFFF','#2A1F5C','#6F66A3','#6D5BE0','#DAD5EE'), d:P('#000000','#0E0E10','#FFFFFF','#8E8E98','#8F7CF0','#222228')},
             bordo:   {name:'Бордо',   l:P('#FBF1F1','#FFFFFF','#7F0000','#A65A5A','#8B0000','#EBD5D5'), d:P('#170B0D','#261316','#FF8E8E','#B96B6E','#C62828','#3A2024')},
             rose:    {name:'Роза',    l:P('#FFEEF1','#FFFFFF','#7A0A22','#B0566A','#A8173B','#F5D3DA'), d:P('#1E0D13','#2E1720','#FF9AB0','#C0708A','#D81B60','#43232D')},
             sand:    {name:'Песок',   l:P('#F7EDDD','#FFFAF1','#7A130E','#A8613F','#8E2A1C','#E8D6BA'), d:P('#1B1410','#292019','#F29480','#B87866','#BF4A33','#3D3027')},
@@ -1421,7 +1504,7 @@ jobs:
             mono:    {name:'Монохром',l:P('#F4F4F4','#FFFFFF','#7F0000','#8A6A6A','#7F0000','#E0E0E0'), d:P('#000000','#121212','#FF7A7A','#A86A6A','#B71C1C','#262626')},
             peach:   {name:'Персик',  l:P('#FFF1E6','#FFFFFF','#7C1A06','#B3694A','#C04A1E','#F4D8C4'), d:P('#1D120B','#2E1D13','#FFA27A','#C27C5C','#D5622F','#45301F')}
           };
-          var KEYS = ['bordo','rose','sand','slate','cherry','coral','lavender','ocean','gold','dusk','mono','peach'];
+          var KEYS = ['night','bordo','rose','sand','slate','cherry','coral','lavender','ocean','gold','dusk','mono','peach'];
           var FS = {s:0.9,m:1,l:1.15};
           var SHORT = ['Пн','Вт','Ср','Чт','Пт'];
           var MONTHS = ['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'];
@@ -1441,14 +1524,14 @@ jobs:
           function hsv2rgb(h,s,v){var c=v*s,x=c*(1-Math.abs((h/60)%2-1)),m=v-c,r=0,g=0,b=0;if(h<60){r=c;g=x;}else if(h<120){r=x;g=c;}else if(h<180){g=c;b=x;}else if(h<240){g=x;b=c;}else if(h<300){r=x;b=c;}else{r=c;b=x;}return [Math.round((r+m)*255),Math.round((g+m)*255),Math.round((b+m)*255)];}
           function rgb2hsv(r,g,b){r/=255;g/=255;b/=255;var mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn,h=0;if(d!==0){if(mx===r)h=((g-b)/d)%6;else if(mx===g)h=(b-r)/d+2;else h=(r-g)/d+4;h*=60;if(h<0)h+=360;}return [h,mx===0?0:d/mx,mx];}
 
-          var appAccent = '#8B0000', appBgColor = '#FBF1F1', appTextColor = '#7F0000';
-          var wAccent = '#FFFFFF', wBgColor = '#2A2A30', wTextColor = '#FFFFFF';
+          var appAccent = '#8F7CF0', appBgColor = '#000000', appTextColor = '#FFFFFF';
+          var wAccent = '#8F7CF0', wBgColor = '#0B0B0D', wTextColor = '#FFFFFF';
           if (DATA.appCustom) { try { appAccent = DATA.appCustom.accent || appAccent; appBgColor = DATA.appCustom.bg || appBgColor; appTextColor = DATA.appCustom.text || appTextColor; } catch(e){} }
           if (DATA.wCustom) { try { wAccent = DATA.wCustom.accent || wAccent; wBgColor = DATA.wCustom.bg || wBgColor; wTextColor = DATA.wCustom.text || wTextColor; } catch(e){} }
 
           function saveAppCustom() { if (!window.Android) return; var c = { bg: appBgColor, accent: appAccent, text: appTextColor, card: mixColor(appBgColor,'#FFFFFF',0.06), muted: mixColor(appTextColor, appBgColor, 0.5), on: luminance(appAccent) > 140 ? '#000000' : '#FFFFFF', line: mixColor(appTextColor, appBgColor, 0.15) }; Android.saveAppCustom(JSON.stringify(c)); DATA.appCustom = c; }
           function saveWidgetCustom() { if (!window.Android) return; var c = { bg: wBgColor, text: wTextColor, accent: wAccent }; Android.saveWidgetCustom(JSON.stringify(c)); DATA.wCustom = c; }
-          function getAppTheme(d) { if (DATA.p === 'custom' && DATA.appCustom) return DATA.appCustom; return THEMES[DATA.p] ? THEMES[DATA.p][d?'d':'l'] : THEMES.bordo[d?'d':'l']; }
+          function getAppTheme(d) { if (DATA.p === 'custom' && DATA.appCustom) return DATA.appCustom; return THEMES[DATA.p] ? THEMES[DATA.p][d?'d':'l'] : THEMES.night[d?'d':'l']; }
           function getWidgetTheme() { if (DATA.w === 12 && DATA.wCustom) { var c = DATA.wCustom; return { n:'Своя', bg1:c.bg, bg2:darkenColor(c.bg,0.5), text:c.text, muted:mixColor(c.text,c.bg,0.5), acc:c.accent, l:luminance(c.bg)>140 }; } return DATA.wthemes[DATA.w] || DATA.wthemes[0]; }
 
           function makeWheel(canvas, vSlider, preview, hexInput, initialHex, onChange) {
@@ -1493,7 +1576,7 @@ jobs:
           function applyTheme() {
             var d = isDark(), t = getAppTheme(d), r = document.documentElement.style;
             for (var k in t) { r.setProperty('--'+k, t[k]); }
-            r.setProperty('--shadow', '0 3px 12px ' + (d?'rgba(0,0,0,.4)':'rgba(90,0,0,.09)'));
+            r.setProperty('--shadow', '0 3px 12px ' + (d?'rgba(0,0,0,.4)':'rgba(40,20,90,.10)'));
             r.setProperty('color-scheme', d?'dark':'light'); r.fontSize = (16*FS[DATA.fs])+'px'; paintApp(d);
             if (window.Android) { Android.chrome(t.bg, d); }
           }
@@ -1501,12 +1584,53 @@ jobs:
 
           var nowDate = new Date(); var nowDow = (nowDate.getDay()+6)%7; var dayIdx = Math.min(nowDow, 4);
 
+          /* ---- блок «как на виджете»: и в приложении, и в предпросмотре ---- */
+          var SHORT_NAMES = {'Английский язык':'Английский','Труд (технология)':'Технология'};
+          function sn(s){return SHORT_NAMES[s]||s;}
+          function hmS(s){return Math.floor(s/3600)+':'+('0'+Math.floor(s%3600/60)).slice(-2);}
+          function heroHTML(){
+            var n=new Date(), sec=n.getHours()*3600+n.getMinutes()*60+n.getSeconds(), dow=(n.getDay()+6)%7;
+            var L=DATA.lessons[dow]||[], B=DATA.bells, label='', rem=0, cur=-1, up=-1, finished=true;
+            if(dow>4){label='Выходной';}
+            else if(!L.length){label='Нет уроков';}
+            else{
+              label='Уроки закончились';
+              for(var i=0;i<L.length&&i<B.length;i++){
+                if(sec>=B[i][0]&&sec<B[i][1]){cur=i;finished=false;label='Урок '+(i+1);rem=Math.ceil((B[i][1]-sec)/60);break;}
+                if(sec<B[i][0]){up=i;finished=false;label=i===0?'До первого урока':'Перемена';rem=Math.ceil((B[i][0]-sec)/60);break;}
+              }
+            }
+            var showDay=finished?(dow>3?0:dow+1):dow;
+            var SL=DATA.lessons[showDay]||[];
+            var big=finished?'<span class="h-pause"><i></i><i></i></span>Уроков нет':(cur<0?rem+' мин':Math.floor(rem/60)+':'+('0'+rem%60).slice(-2));
+            var nl,ns,ring;
+            if(finished){nl=SHORT[showDay]+' в '+hmS(B[0]?B[0][0]:30600)+':';ns=SL[0]||'—';ring='✓';}
+            else{
+              var k=cur>=0?cur+1:up;
+              if(k>=0&&k<L.length&&B[k]){nl=(cur>=0?'Дальше':'Урок '+(k+1))+' в '+hmS(B[k][0])+':';ns=L[k];ring=k+1;}
+              else{nl='Последний урок';ns='Скоро домой';ring='✓';}
+            }
+            var li='';
+            for(var j=0;j<SL.length;j++){
+              var cls='h-li';
+              if(!finished){
+                if(j===cur)cls+=' on';
+                else if(cur>=0?j<cur:(B[j]&&B[j][1]<=sec))cls+=' past';
+              }
+              li+='<div class="'+cls+'"><b>'+(j+1)+'.</b>'+esc(sn(SL[j]))+'</div>';
+            }
+            return '<div class="h-l"><div><div class="h-lbl">'+esc(label)+'</div><div class="h-big">'+big+'</div></div>'
+              +'<div class="h-next"><div class="h-ring">'+ring+'</div><div class="h-nt"><div class="h-nl">'+esc(nl)+'</div><div class="h-ns">'+esc(sn(ns))+'</div></div></div></div>'
+              +'<div class="h-r"><div class="h-day">'+SHORT[showDay].toUpperCase()+'</div>'+li+'</div>';
+          }
+          function renderHero(){ var h=heroHTML(); $('hero').innerHTML=h; $('wprev').innerHTML=h; }
+
           function paintWidget() {
             var t = getWidgetTheme(), p = $('wprev');
             p.style.background = 'linear-gradient(135deg,'+t.bg1+','+t.bg2+')';
-            p.style.borderColor = t.l ? 'rgba(0,0,0,.14)' : 'rgba(255,255,255,.14)'; p.style.color = t.text;
-            each('#wprev .wp-m', function(e){ e.style.color = t.muted; }); each('#wprev .wp-a', function(e){ e.style.color = t.acc; });
-            each('#wprev .wp-row', function(e) { e.style.background = e.getAttribute('data-on') ? t.acc+'40' : 'transparent'; e.style.color = e.getAttribute('data-on') ? t.acc : t.text; });
+            p.style.borderColor = t.l ? 'rgba(0,0,0,.14)' : 'rgba(255,255,255,.14)';
+            p.style.setProperty('--accent', t.acc); p.style.setProperty('--text', t.text); p.style.setProperty('--muted', t.muted);
+            p.style.color = t.text;
             each('#wsw .sw', function(b) {
               var k = +b.getAttribute('data-w'); b.classList.toggle('on', k === DATA.w); var i = b.querySelector('i');
               if (k === 12 && DATA.wCustom) { i.style.background = 'linear-gradient(135deg,'+DATA.wCustom.bg+','+darkenColor(DATA.wCustom.bg,0.5)+')'; i.firstChild.style.background = DATA.wCustom.accent; }
@@ -1514,12 +1638,6 @@ jobs:
             });
             $('customWBox').style.display = DATA.w === 12 ? 'block' : 'none';
           }
-
-          (function buildPreview(){
-            var L = DATA.lessons[dayIdx] || []; var h = '';
-            for (var i=0;i<3&&i<L.length;i++) { var b = DATA.bells[i]; if (!b) continue; h += '<div class="wp-row"'+(i===1?' data-on="1"':'')+'><span class="t wp-m">'+hm(b[0])+'</span><span>'+esc(L[i])+'</span></div>'; }
-            $('wprows').innerHTML = h; $('wpdate').textContent = DATA.days[dayIdx]+', '+nowDate.getDate()+' '+MONTHS[nowDate.getMonth()];
-          })();
 
           var setEl = $('settings');
           function openSettings(){ setEl.classList.add('show'); }
@@ -1602,6 +1720,7 @@ jobs:
           goStart(); window.addEventListener('load', goStart);
 
           function markNow() {
+            renderHero();
             var n = new Date(), sec = n.getHours()*3600 + n.getMinutes()*60 + n.getSeconds(); var wd = nowDow < 5;
             each('.card', function(c){
               var d = +c.getAttribute('data-d'), i = +c.getAttribute('data-i'); var b = DATA.bells[i]; if (!b) { c.classList.remove('now','past'); return; }
@@ -1614,7 +1733,6 @@ jobs:
           applyTheme(); paintWidget();
           requestAnimationFrame(function(){ requestAnimationFrame(function(){ document.documentElement.classList.add('ready'); }); });
 
-          /* --- НОВЫЕ ФУНКЦИИ --- */
           function closeAllModals() {
             $('overlay').classList.remove('show');
             $('pinSheet').classList.remove('show');
@@ -1629,11 +1747,10 @@ jobs:
             closeAllModals();
           }
 
-          var imgEditorMode = 'app'; // 'app' или 'widget'
+          var imgEditorMode = 'app';
           var editX = 0, editY = 0, editScale = 1, editRot = 0;
           var startDist = 0, startAngle = 0;
           var touchStartX = 0, touchStartY = 0;
-          var currentTouchCount = 0;
 
           function openImageEditor(mode) {
             imgEditorMode = mode;
@@ -1641,7 +1758,6 @@ jobs:
             $('editorWrap').classList.add('show');
             $('fileInput').click();
           }
-
           function clearWidgetImage() {
             if (window.Android) Android.clearWidgetImage();
             alert('Картинка виджета удалена');
@@ -1656,11 +1772,11 @@ jobs:
             if (!file) return;
             var reader = new FileReader();
             reader.onload = function(ev) {
-              var img = $('editImg');
-              img.src = ev.target.result;
-              img.style.display = 'block';
+              var im = $('editImg');
+              im.src = ev.target.result;
+              im.style.display = 'block';
               $('editHint').style.display = 'none';
-              img.style.transform = 'translate(0px, 0px) scale(1) rotate(0deg)';
+              im.style.transform = 'translate(0px, 0px) scale(1) rotate(0deg)';
               editX = 0; editY = 0; editScale = 1; editRot = 0;
             };
             reader.readAsDataURL(file);
@@ -1693,46 +1809,28 @@ jobs:
               startDist = dist;
               startAngle = angle;
             }
-            img.style.transform = `translate(${editX}px, ${editY}px) scale(${editScale}) rotate(${editRot}deg)`;
+            img.style.transform = 'translate(' + editX + 'px, ' + editY + 'px) scale(' + editScale + ') rotate(' + editRot + 'deg)';
           }, {passive: false});
 
-          function closeEditor() {
-            closeAllModals();
-          }
+          function closeEditor() { closeAllModals(); }
 
           function saveEditor() {
-            var img = $('editImg');
-            if (!img.src || img.style.display === 'none') { closeAllModals(); return; }
-            
-            // Создаем canvas для рендера итоговой картинки
+            var im = $('editImg');
+            if (!im.src || im.style.display === 'none') { closeAllModals(); return; }
             var canvas = document.createElement('canvas');
-            // Используем квадрат 600x600 для виджета, чтобы картинка не была сплющенной
             canvas.width = 600;
             canvas.height = 600;
             var ctx = canvas.getContext('2d');
-            
             ctx.fillStyle = '#000000';
             ctx.fillRect(0, 0, canvas.width, canvas.height);
-            
-            // Центрируем
-            ctx.translate(canvas.width / 2, canvas.height / 2);
+            // то, что видно в редакторе, переносим на холст 1:1 (по ширине экрана)
+            var k = canvas.width / Math.max(1, $('editorCanvas').clientWidth);
+            ctx.translate(canvas.width / 2 + editX * k, canvas.height / 2 + editY * k);
             ctx.rotate(editRot * Math.PI / 180);
             ctx.scale(editScale, editScale);
-            
-            // Масштабируем в зависимости от размера оригинала
-            var iw = img.naturalWidth;
-            var ih = img.naturalHeight;
-            var fitScale = 1;
-            if (iw > canvas.width * 0.8 || ih > canvas.height * 0.8) {
-              fitScale = Math.min(canvas.width / iw, canvas.height / ih);
-            } else {
-              fitScale = Math.max(canvas.width / iw, canvas.height / ih);
-            }
-            
-            ctx.drawImage(img, -iw * fitScale / 2, -ih * fitScale / 2, iw * fitScale, ih * fitScale);
-            
+            var dw = im.clientWidth * k, dh = im.clientHeight * k;
+            ctx.drawImage(im, -dw / 2, -dh / 2, dw, dh);
             var base64 = canvas.toDataURL('image/jpeg', 0.85);
-            
             if (imgEditorMode === 'app') {
               if (window.Android) Android.saveAppImage(base64);
               document.body.style.backgroundImage = "url(" + base64 + ")";
@@ -1746,30 +1844,6 @@ jobs:
           </html>
           FILE_END
 
-          cat > 'build.gradle.kts' <<'FILE_END'
-          plugins {
-              id("com.android.application") version "8.5.2" apply false
-              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
-          }
-          FILE_END
-          cat > 'gradle.properties' <<'FILE_END'
-          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
-          android.useAndroidX=true
-          kotlin.code.style=official
-          FILE_END
-          cat > 'gradle/wrapper/gradle-wrapper.properties' <<'FILE_END'
-          distributionBase=GRADLE_USER_HOME
-          distributionPath=wrapper/dists
-          distributionUrl=https\://services.gradle.org/distributions/gradle-8.7-bin.zip
-          zipStoreBase=GRADLE_USER_HOME
-          zipStorePath=wrapper/dists
-          FILE_END
-          cat > 'settings.gradle.kts' <<'FILE_END'
-          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
-          rootProject.name = "Schedule9A"
-          include(":app")
-          FILE_END
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
